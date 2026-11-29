@@ -54,10 +54,11 @@ int main(void)
     /* Magic number: 0x07230203 */
     CHECK(bin.words[0] == 0x07230203u, "SPIR-V magic number must be correct");
 
-    /* Version: word 1 encodes major.minor.rev */
+    /* Version: word 1 encodes major.minor.rev per SPIR-V spec:
+     *   bits[31:16] = major, bits[15:8] = minor, bits[7:0] = rev */
     uint32_t version = bin.words[1];
-    uint32_t minor = (version >> 16) & 0xFFFFu;
-    uint32_t major = (version >> 8) & 0xFFu;
+    uint32_t major = (version >> 16) & 0xFFFFu;
+    uint32_t minor = (version >> 8) & 0xFFu;
     uint32_t rev = version & 0xFFu;
     printf("SPIR-V version: %u.%u.%u\n", major, minor, rev);
     CHECK(major >= 1, "SPIR-V major version must be >= 1");
@@ -99,9 +100,10 @@ int main(void)
             fwrite(bin.words, sizeof(uint32_t), bin.count, f);
             fclose(f);
 
-            /* Try to run spirv-val. */
+            /* Try to run spirv-val with the correct target environment for SPIR-V 1.5. */
             char cmd[512];
-            snprintf(cmd, sizeof(cmd), "spirv-val %s 2>&1", tmp_path);
+            snprintf(cmd, sizeof(cmd),
+                     "spirv-val --target-env spv1.5 %s 2>&1", tmp_path);
             int ret = system(cmd);
             if (ret == 0) {
                 printf("spirv-val: PASS\n");

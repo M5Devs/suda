@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-typedef uint64_t VkFlags;
+typedef uint32_t VkFlags;
 typedef uint32_t VkBool32;
 typedef uint64_t VkDeviceSize;
 typedef uint32_t VkSampleCountFlags;
@@ -102,7 +102,7 @@ typedef uint32_t VkPipelineLayoutCreateFlags;
 #define VK_ERROR_FRAGMENTED_POOL -12
 #define VK_ERROR_UNKNOWN -13
 
-#define VK_API_VERSION_1_0 2249236476u
+#define VK_API_VERSION_1_0 0x00400000u  /* VK_MAKE_API_VERSION(0, 1, 0, 0) */
 
 #define VK_STRUCTURE_TYPE_APPLICATION_INFO 0
 #define VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO 1
@@ -131,9 +131,9 @@ typedef uint32_t VkPipelineLayoutCreateFlags;
 #define VK_STRUCTURE_TYPE_MEMORY_HEAP 8
 #define VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS 9
 
-#define VK_QUEUE_COMPUTE_BIT 0x00000001
-#define VK_QUEUE_GRAPHICS_BIT 0x00000000
-#define VK_QUEUE_TRANSFER_BIT 0x00000002
+#define VK_QUEUE_GRAPHICS_BIT 0x00000001
+#define VK_QUEUE_COMPUTE_BIT  0x00000002
+#define VK_QUEUE_TRANSFER_BIT 0x00000004
 
 #define VK_PHYSICAL_DEVICE_TYPE_OTHER 0
 #define VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU 1

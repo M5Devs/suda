@@ -69,7 +69,7 @@ static int sw_emit_header(spirv_writer_t *w)
 {
     uint32_t header[5] = {
         0x07230203u,            /* SPIR-V magic number (per Khronos SPIR-V spec) */
-        0x00050100u,            /* SPIR-V version 1.5: minor=5, major=1 (bits[31:16]=minor, bits[15:8]=major) */
+        0x00010500u,            /* SPIR-V version 1.5: (major<<16)|(minor<<8)|rev = (1<<16)|(5<<8)|0 */
         0x00000000u,            /* Generator (SUDA clean-room) */
         0,                      /* Bound (filled in later) */
         0x00000000u,            /* Schema */
