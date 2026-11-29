@@ -3,7 +3,7 @@
 
 CC      ?= cc
 AR      ?= ar
-CFLAGS  := -std=c11 -Wall -Wextra -Werror -O2 -fPIC -Iinclude -Isrc -Wno-cast-function-type -Wno-int-to-pointer-cast
+CFLAGS  := -std=c11 -Wall -Wextra -Werror -O2 -fPIC -Iinclude -Isrc -Wno-cast-function-type
 LDFLAGS :=
 LDLIBS  := -ldl -lm
 

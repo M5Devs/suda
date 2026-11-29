@@ -102,8 +102,9 @@ static int sw_emit_entry_point(spirv_writer_t *w, uint32_t entry_id,
     operands[2] = entry_id + 1; /* name string id */
     sw_emit(w, 15 /* OpEntryPoint */, 3, operands);
 
-    /* OpExecutionMode <id> LocalSize x y z */
-    uint32_t em[] = { entry_id, 16 /* LocalSize */, local_size_x,
+    /* OpExecutionMode <id> LocalSize x y z
+     * SpvExecutionModeLocalSize = 17 (per Khronos SPIR-V spec) */
+    uint32_t em[] = { entry_id, 17 /* LocalSize */, local_size_x,
                       local_size_y, local_size_z };
     sw_emit(w, 16 /* OpExecutionMode */, 5, em);
     return 0;

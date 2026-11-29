@@ -712,7 +712,8 @@ typedef uint32_t (*PFN_vkEnumerateDeviceExtensionProperties)
     (VkPhysicalDevice physicalDevice, const char *pLayerName,
      uint32_t *pCount, VkExtensionProperties *pProperties);
 
-typedef uint32_t (*PFN_vkGetDeviceProcAddr)(VkDevice device, const char *pName);
+typedef PFN_vkVoidFunction (*PFN_vkGetDeviceProcAddr)(VkDevice device,
+                                                      const char *pName);
 
 typedef struct suda_vk_fn_table {
     PFN_vkGetInstanceProcAddr           vkGetInstanceProcAddr;
