@@ -1,0 +1,33 @@
+# Build artifacts
+*.o
+*.a
+*.so
+*.so.*
+
+# Libraries
+libsuda.a
+libsuda.so
+
+# Test binaries
+tests/test_vector_add
+tests/test_vulkan_smoke
+tests/test_spirv_validation
+tests/*.o
+
+# Build directories
+build/
+cmake-build-*/
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Temporary files
+/tmp/suda_test_spirv.spv

@@ -1,0 +1,99 @@
+# SUDA — Clean-Room, Zero-Bloat CUDA-compatible runtime over Vulkan Compute
+# Pure C11 build. Zero hard build-time dependency on Vulkan (dlopen'd at runtime).
+
+CC      ?= cc
+AR      ?= ar
+CFLAGS  := -std=c11 -Wall -Wextra -Werror -O2 -fPIC -Iinclude -Isrc -Wno-cast-function-type -Wno-int-to-pointer-cast
+LDFLAGS :=
+LDLIBS  := -ldl -lm
+
+PREFIX  ?= /usr/local
+LIBDIR  := $(PREFIX)/lib
+INCDIR  := $(PREFIX)/include/suda
+
+# Source sets
+ABI_SRCS     := src/abi/suda_driver.c src/abi/suda_runtime.c
+FATBIN_SRCS  := src/fatbin/suda_fatbin.c
+PTX2SPV_SRCS := src/ptx2spv/suda_ptx2spv.c
+VK_SRCS      := src/vk/vk_backend.c src/vk/vk_loader.c src/vk/shader_cache.c
+SRCS         := $(ABI_SRCS) $(FATBIN_SRCS) $(PTX2SPV_SRCS) $(VK_SRCS)
+
+OBJS := $(SRCS:.c=.o)
+
+TEST_SRCS := tests/test_vector_add.c tests/test_vulkan_smoke.c tests/test_spirv_validation.c
+TEST_OBJS := $(TEST_SRCS:.c=.o)
+TEST_BINS := tests/test_vector_add tests/test_vulkan_smoke tests/test_spirv_validation
+
+LIB_TARGET := libsuda.a
+SHARED_TARGET := libsuda.so
+
+.PHONY: all clean install test run-tests help
+
+all: $(LIB_TARGET) $(SHARED_TARGET)
+
+# Static library
+$(LIB_TARGET): $(OBJS)
+	$(AR) rcs $@ $(OBJS)
+
+# Shared library
+$(SHARED_TARGET): $(OBJS)
+	$(CC) -shared -o $@ $(OBJS) $(LDLIBS)
+
+# Compile C sources
+%.o: %.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# ---- Tests ----
+
+tests/test_vector_add: tests/test_vector_add.o $(LIB_TARGET)
+	$(CC) $(CFLAGS) -o $@ tests/test_vector_add.o -L. -lsuda $(LDLIBS)
+
+tests/test_vulkan_smoke: tests/test_vulkan_smoke.o $(LIB_TARGET)
+	$(CC) $(CFLAGS) -o $@ tests/test_vulkan_smoke.o -L. -lsuda $(LDLIBS)
+
+tests/test_spirv_validation: tests/test_spirv_validation.o $(LIB_TARGET)
+	$(CC) $(CFLAGS) -o $@ tests/test_spirv_validation.o -L. -lsuda $(LDLIBS)
+
+test: $(TEST_BINS)
+	@set -e; \
+	for t in $(TEST_BINS); do \
+		echo "=== Running $$t ==="; \
+		LD_LIBRARY_PATH=. ./$$t; \
+	done
+
+run-tests: test
+
+# ---- Install ----
+
+install: $(LIB_TARGET) $(SHARED_TARGET)
+	install -d $(DESTDIR)$(LIBDIR) $(DESTDIR)$(INCDIR)
+	install -m 644 $(LIB_TARGET) $(DESTDIR)$(LIBDIR)/
+	install -m 755 $(SHARED_TARGET) $(DESTDIR)$(LIBDIR)/
+	install -d $(DESTDIR)$(INCDIR)/abi
+	install -m 644 include/suda/*.h $(DESTDIR)$(INCDIR)/
+	install -m 644 include/suda/abi.h $(DESTDIR)$(INCDIR)/
+	@true
+
+# ---- Clean ----
+
+clean:
+	rm -f $(OBJS) $(LIB_TARGET) $(SHARED_TARGET) $(TEST_OBJS) $(TEST_BINS)
+	rm -f tests/*.o
+
+# ---- Help ----
+
+help:
+	@echo "SUDA build targets:"
+	@echo "  all            Build static and shared libraries"
+	@echo "  test           Build and run all tests"
+	@echo "  run-tests      Same as test"
+	@echo "  clean          Remove all build artifacts"
+	@echo "  install        Install headers and libraries to PREFIX"
+	@echo ""
+	@echo "Variables:"
+	@echo "  CC             C compiler (default: cc)"
+	@echo "  PREFIX         Install prefix (default: /usr/local)"
+	@echo "  CFLAGS         Extra compiler flags"
+	@echo ""
+	@echo "Note: libvulkan.so.1 is loaded at runtime via dlopen. No Vulkan"
+	@echo "headers or libraries are required at build time."
