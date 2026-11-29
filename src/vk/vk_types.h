@@ -412,6 +412,7 @@ typedef struct VkPhysicalDeviceSparseProperties {
 } VkPhysicalDeviceSparseProperties;
 
 typedef struct VkPhysicalDeviceLimits {
+    /* Image dimensions */
     uint32_t maxImageDimension1D;
     uint32_t maxImageDimension2D;
     uint32_t maxImageDimension3D;
@@ -421,11 +422,12 @@ typedef struct VkPhysicalDeviceLimits {
     uint32_t maxUniformBufferRange;
     uint32_t maxStorageBufferRange;
     uint32_t maxPushConstantsSize;
+
+    /* Memory allocation */
     uint32_t maxMemoryAllocationCount;
-    uint32_t maxMemoryAllocationSize;
-    uint32_t maxPropertyCount;
-    uint32_t maxBufferSize;
-    uint32_t maxBufferCount;
+    uint64_t maxMemoryAllocationSize;
+
+    /* Image counts */
     uint32_t maxImageCount;
     uint32_t maxImageCount1D;
     uint32_t maxImageCount2D;
@@ -437,10 +439,14 @@ typedef struct VkPhysicalDeviceLimits {
     uint32_t maxImageArrayLayersCube;
     uint32_t maxTexelBufferElements1D;
     uint32_t maxTexelBufferElements2D;
+
+    /* Viewports */
     uint32_t maxViewports;
     uint32_t maxViewportDimensions[2];
     uint32_t viewportBoundsRange[2];
     uint32_t viewportSubPixelBits;
+
+    /* Memory offsets */
     uint32_t minMemoryMapAlignment;
     VkDeviceSize minTexelBufferOffsetAlignment;
     VkDeviceSize minUniformBufferOffsetAlignment;
@@ -449,9 +455,13 @@ typedef struct VkPhysicalDeviceLimits {
     uint32_t maxTexelOffset;
     int32_t minTexelGatherOffset;
     uint32_t maxTexelGatherOffset;
+
+    /* Interpolation */
     int32_t minInterpolationOffset;
     uint32_t maxInterpolationOffset;
     uint32_t subPixelInterpolationOffsetBits;
+
+    /* Framebuffer */
     uint32_t maxFramebufferWidth;
     uint32_t maxFramebufferHeight;
     uint32_t maxFramebufferLayers;
@@ -464,11 +474,17 @@ typedef struct VkPhysicalDeviceLimits {
     VkSampleCountFlags stencilSampleCounts;
     VkSampleCountFlags storageImageSampleCounts;
     uint32_t maxSampleMaskWords;
+
+    /* Timestamps */
     VkBool32 timestampComputeAndGraphics;
     float timestampPeriod;
+
+    /* Clip/cull */
     uint32_t maxClipDistances;
     uint32_t maxCullDistances;
     uint32_t maxCombinedClipAndCullDistances;
+
+    /* Point/line */
     uint32_t discreteQueuePriorities[2];
     float pointSizeRange[2];
     float lineWidthRange[2];
@@ -479,7 +495,74 @@ typedef struct VkPhysicalDeviceLimits {
     VkDeviceSize optimalBufferCopyOffsetAlignment;
     VkDeviceSize optimalBufferCopyRowPitchAlignment;
     VkDeviceSize nonCoherentAtomSize;
+
+    /* Descriptor sets */
+    uint32_t maxBoundDescriptorSets;
+    uint32_t maxDescriptorSetUniformBuffers;
+    uint32_t maxDescriptorSetUniformBuffersDynamic;
+    uint32_t maxDescriptorSetStorageBuffers;
+    uint32_t maxDescriptorSetStorageBuffersDynamic;
+    uint32_t maxDescriptorSetSampledImages;
+    uint32_t maxDescriptorSetStorageImages;
+    uint32_t maxDescriptorSetInputAttachments;
+
+    /* Vertex input */
+    uint32_t maxVertexInputAttributes;
+    uint32_t maxVertexInputBindings;
+    uint32_t maxVertexInputAttributeOffset;
+    uint32_t maxVertexInputBindingStride;
+    uint32_t maxVertexOutputComponents;
+
+    /* Tessellation */
+    uint32_t maxTessellationGenerationLevel;
+    uint32_t maxTessellationPatchSize;
+    uint32_t maxTessellationControlPerVertexInputComponents;
+    uint32_t maxTessellationControlPerVertexOutputComponents;
+    uint32_t maxTessellationControlPerPatchOutputComponents;
+    uint32_t maxTessellationControlTotalOutputComponents;
+    uint32_t maxTessellationEvaluationInputComponents;
+    uint32_t maxTessellationEvaluationOutputComponents;
+
+    /* Geometry */
+    uint32_t maxGeometryShaderInvocations;
+    uint32_t maxGeometryInputComponents;
+    uint32_t maxGeometryOutputComponents;
+    uint32_t maxGeometryOutputVertices;
+    uint32_t maxGeometryTotalOutputComponents;
+
+    /* Fragment */
+    uint32_t maxFragmentInputComponents;
+    uint32_t maxFragmentOutputAttachments;
+    uint32_t maxFragmentDualSrcAttachments;
+    uint32_t maxFragmentCombinedOutputResources;
+
+    /* Compute */
+    uint32_t maxComputeSharedMemorySize;
+    uint32_t maxComputeWorkGroupCount[3];
+    uint32_t maxComputeWorkGroupInvocations;
+    uint32_t maxComputeWorkGroupSize[3];
+
+    /* Precision */
+    uint32_t subPixelPrecisionBits;
+    uint32_t subTexelPrecisionBits;
+    uint32_t mipmapPrecisionBits;
+
+    /* Draw */
+    uint32_t maxDrawIndexedIndexValue;
+    uint32_t maxDrawIndirectCount;
+
+    /* Sampler */
+    float maxSamplerLodBias;
+    float maxSamplerAnisotropy;
+
+    /* Storage buffer binding */
     uint32_t maxStorageBufferBindingCount;
+
+    /* Per-stage descriptor counts */
+    uint32_t maxPerStageDescriptorSamplers;
+    uint32_t maxPerStageDescriptorUniformBuffers;
+    uint32_t maxPerStageDescriptorStorageBuffers;
+    uint32_t maxPerStageDescriptorSampledImages;
 } VkPhysicalDeviceLimits;
 
 typedef struct VkPhysicalDeviceProperties {
@@ -853,12 +936,12 @@ typedef struct suda_vk_fn_table {
 /* Size guards — if any of these fail, Vulkan ABI struct layout is wrong and
  * writing through vkGetPhysicalDevice* / vkGetPhysicalDeviceProperties will
  * smash the stack. */
-_Static_assert(sizeof(VkPhysicalDeviceProperties) == 640,
-               "VkPhysicalDeviceProperties must be 640 bytes on x86_64");
+_Static_assert(sizeof(VkPhysicalDeviceProperties) == 824,
+               "VkPhysicalDeviceProperties must be 824 bytes on x86_64");
 _Static_assert(sizeof(VkPhysicalDeviceFeatures) == 188,
                "VkPhysicalDeviceFeatures must be 188 bytes");
-_Static_assert(sizeof(VkPhysicalDeviceLimits) == 320,
-               "VkPhysicalDeviceLimits must be 320 bytes");
+_Static_assert(sizeof(VkPhysicalDeviceLimits) == 504,
+               "VkPhysicalDeviceLimits must be 504 bytes");
 _Static_assert(sizeof(VkPhysicalDeviceSparseProperties) == 20,
                "VkPhysicalDeviceSparseProperties must be 20 bytes");
 _Static_assert(sizeof(VkPhysicalDeviceMemoryProperties) == 520,

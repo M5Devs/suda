@@ -280,11 +280,12 @@ static int sw_emit_full_shader(spirv_writer_t *w)
 
     /* Entry point */
     uint32_t entry_id = sw_next_id(w);
+    uint32_t entry_name_id = sw_next_id(w); /* OpString ID, allocated via sw_next_id */
     w->entry_point_id = entry_id;
     sw_emit_entry_point(w, entry_id, "main", 64, 1, 1);
 
-    /* Strings: OpString ID must match OpEntryPoint's name reference (entry_id + 1) */
-    sw_emit_string(w, entry_id + 1, "main");
+    /* Strings: OpString ID must match OpEntryPoint's name reference (entry_name_id) */
+    sw_emit_string(w, entry_name_id, "main");
 
     /* Variables: one input buffer and one output buffer */
     uint32_t var_in_a = sw_emit_variable_uint(w);
