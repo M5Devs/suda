@@ -403,14 +403,95 @@ typedef struct VkSemaphoreCreateInfo {
     VkSemaphoreCreateFlags  flags;
 } VkSemaphoreCreateInfo;
 
+typedef struct VkPhysicalDeviceSparseProperties {
+    VkBool32 residencyStandard2DBlockShape;
+    VkBool32 residencyStandard2DMultisampleBlockShape;
+    VkBool32 residencyStandard3DBlockShape;
+    VkBool32 residencyAlignedMipSize;
+    VkBool32 residencyNonResidentStrict;
+} VkPhysicalDeviceSparseProperties;
+
+typedef struct VkPhysicalDeviceLimits {
+    uint32_t maxImageDimension1D;
+    uint32_t maxImageDimension2D;
+    uint32_t maxImageDimension3D;
+    uint32_t maxImageDimensionCube;
+    uint32_t maxImageArrayLayers;
+    uint32_t maxTexelBufferElements;
+    uint32_t maxUniformBufferRange;
+    uint32_t maxStorageBufferRange;
+    uint32_t maxPushConstantsSize;
+    uint32_t maxMemoryAllocationCount;
+    uint32_t maxMemoryAllocationSize;
+    uint32_t maxPropertyCount;
+    uint32_t maxBufferSize;
+    uint32_t maxBufferCount;
+    uint32_t maxImageCount;
+    uint32_t maxImageCount1D;
+    uint32_t maxImageCount2D;
+    uint32_t maxImageCount3D;
+    uint32_t maxImageCountCube;
+    uint32_t maxImageArrayLayers1D;
+    uint32_t maxImageArrayLayers2D;
+    uint32_t maxImageArrayLayers3D;
+    uint32_t maxImageArrayLayersCube;
+    uint32_t maxTexelBufferElements1D;
+    uint32_t maxTexelBufferElements2D;
+    uint32_t maxViewports;
+    uint32_t maxViewportDimensions[2];
+    uint32_t viewportBoundsRange[2];
+    uint32_t viewportSubPixelBits;
+    uint32_t minMemoryMapAlignment;
+    VkDeviceSize minTexelBufferOffsetAlignment;
+    VkDeviceSize minUniformBufferOffsetAlignment;
+    VkDeviceSize minStorageBufferOffsetAlignment;
+    int32_t minTexelOffset;
+    uint32_t maxTexelOffset;
+    int32_t minTexelGatherOffset;
+    uint32_t maxTexelGatherOffset;
+    int32_t minInterpolationOffset;
+    uint32_t maxInterpolationOffset;
+    uint32_t subPixelInterpolationOffsetBits;
+    uint32_t maxFramebufferWidth;
+    uint32_t maxFramebufferHeight;
+    uint32_t maxFramebufferLayers;
+    VkSampleCountFlags framebufferColorSampleCounts;
+    VkSampleCountFlags framebufferDepthSampleCounts;
+    VkSampleCountFlags framebufferStencilSampleCounts;
+    VkSampleCountFlags framebufferNoAttachmentsSampleCounts;
+    VkSampleCountFlags colorSampleCounts;
+    VkSampleCountFlags depthSampleCounts;
+    VkSampleCountFlags stencilSampleCounts;
+    VkSampleCountFlags storageImageSampleCounts;
+    uint32_t maxSampleMaskWords;
+    VkBool32 timestampComputeAndGraphics;
+    float timestampPeriod;
+    uint32_t maxClipDistances;
+    uint32_t maxCullDistances;
+    uint32_t maxCombinedClipAndCullDistances;
+    uint32_t discreteQueuePriorities[2];
+    float pointSizeRange[2];
+    float lineWidthRange[2];
+    float pointSizeGranularity;
+    float lineWidthGranularity;
+    VkBool32 strictLines;
+    VkBool32 standardSampleLocations;
+    VkDeviceSize optimalBufferCopyOffsetAlignment;
+    VkDeviceSize optimalBufferCopyRowPitchAlignment;
+    VkDeviceSize nonCoherentAtomSize;
+    uint32_t maxStorageBufferBindingCount;
+} VkPhysicalDeviceLimits;
+
 typedef struct VkPhysicalDeviceProperties {
-    uint32_t                           apiVersion;
-    uint32_t                           driverVersion;
-    uint32_t                           vendorID;
-    uint32_t                           deviceID;
-    VkPhysicalDeviceType               deviceType;
-    char                               deviceName[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
-    uint8_t                            pipelineCacheUUID[16];
+    uint32_t                            apiVersion;
+    uint32_t                            driverVersion;
+    uint32_t                            vendorID;
+    uint32_t                            deviceID;
+    VkPhysicalDeviceType                deviceType;
+    char                                deviceName[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
+    uint8_t                             pipelineCacheUUID[16];
+    VkPhysicalDeviceLimits              limits;
+    VkPhysicalDeviceSparseProperties    sparseProperties;
 } VkPhysicalDeviceProperties;
 
 typedef struct VkPhysicalDeviceFeatures {
@@ -768,6 +849,20 @@ typedef struct suda_vk_fn_table {
                                          vkEnumerateDeviceExtensionProperties;
     PFN_vkGetDeviceProcAddr              vkGetDeviceProcAddr;
 } suda_vk_fn_table_t;
+
+/* Size guards — if any of these fail, Vulkan ABI struct layout is wrong and
+ * writing through vkGetPhysicalDevice* / vkGetPhysicalDeviceProperties will
+ * smash the stack. */
+_Static_assert(sizeof(VkPhysicalDeviceProperties) == 640,
+               "VkPhysicalDeviceProperties must be 640 bytes on x86_64");
+_Static_assert(sizeof(VkPhysicalDeviceFeatures) == 188,
+               "VkPhysicalDeviceFeatures must be 188 bytes");
+_Static_assert(sizeof(VkPhysicalDeviceLimits) == 320,
+               "VkPhysicalDeviceLimits must be 320 bytes");
+_Static_assert(sizeof(VkPhysicalDeviceSparseProperties) == 20,
+               "VkPhysicalDeviceSparseProperties must be 20 bytes");
+_Static_assert(sizeof(VkPhysicalDeviceMemoryProperties) == 520,
+               "VkPhysicalDeviceMemoryProperties must be 520 bytes");
 
 extern suda_vk_fn_table_t g_vk;
 

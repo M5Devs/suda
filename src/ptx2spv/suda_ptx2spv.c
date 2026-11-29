@@ -176,12 +176,12 @@ static int sw_emit_type_v4uint(spirv_writer_t *w)
     return 0;
 }
 
-/* Emit OpVariable (pointer to uint, UniformConstant storage) */
+/* Emit OpVariable (pointer to uint, UniformConstant storage, no initializer) */
 static uint32_t sw_emit_variable_uint(spirv_writer_t *w)
 {
     uint32_t vid = sw_next_id(w);
-    uint32_t ops[] = { w->type_uint_ptr, vid, 4 /* UniformConstant */, 0 };
-    sw_emit(w, 59 /* OpVariable */, 4, ops);
+    uint32_t ops[] = { w->type_uint_ptr, vid, 4 /* UniformConstant */ };
+    sw_emit(w, 59 /* OpVariable */, 3, ops);
     return vid;
 }
 
@@ -283,8 +283,8 @@ static int sw_emit_full_shader(spirv_writer_t *w)
     w->entry_point_id = entry_id;
     sw_emit_entry_point(w, entry_id, "main", 64, 1, 1);
 
-    /* Strings */
-    sw_emit_string(w, entry_id, "main");
+    /* Strings: OpString ID must match OpEntryPoint's name reference (entry_id + 1) */
+    sw_emit_string(w, entry_id + 1, "main");
 
     /* Variables: one input buffer and one output buffer */
     uint32_t var_in_a = sw_emit_variable_uint(w);
