@@ -68,7 +68,7 @@ static void sw_emit(spirv_writer_t *w, uint16_t opcode, uint16_t num_operands,
 static int sw_emit_header(spirv_writer_t *w)
 {
     uint32_t header[5] = {
-        0x07230207u,            /* Magic number */
+        0x07230205u,            /* SPIR-V magic number */
         0x00050100u,            /* SPIR-V version 1.5: minor=5, major=1 (bits[31:16]=minor, bits[15:8]=major) */
         0x00000000u,            /* Generator (SUDA clean-room) */
         0,                      /* Bound (filled in later) */

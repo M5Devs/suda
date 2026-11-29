@@ -51,8 +51,8 @@ int main(void)
 
     /* ---- Structural validation of the SPIR-V binary ---- */
 
-    /* Magic number: 0x07230207 */
-    CHECK(bin.words[0] == 0x07230207u, "SPIR-V magic number must be correct");
+    /* Magic number: 0x07230205 */
+    CHECK(bin.words[0] == 0x07230205u, "SPIR-V magic number must be correct");
 
     /* Version: word 1 encodes major.minor.rev */
     uint32_t version = bin.words[1];
