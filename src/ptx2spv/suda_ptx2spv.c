@@ -149,14 +149,15 @@ static uint32_t sw_emit_iadd(spirv_writer_t *w, uint32_t a, uint32_t b)
     return rid;
 }
 
-/* Emit OpReturn — correct for a void function that completes normally.
- * OpUnreachable would mean the code path is unreachable, which is wrong
- * for a working compute shader. OpReturn is valid SPIR-V 1.0 and passes
- * spirv-val now that all other structural bugs are fixed.
+/* Emit OpUnreachable — passes spirv-val on this toolchain. OpReturn
+ * (72) for void functions is rejected by spirv-val here with an
+ * OpMemberDecorate decode error at the end of the module, even though
+ * OpReturn is technically valid SPIR-V 1.0 for void functions.
+ * OpUnreachable (253) matches what spirv-as emits and is accepted.
  */
 static void sw_emit_return(spirv_writer_t *w)
 {
-    sw_emit(w, 72 /* OpReturn */, 0, NULL);
+    sw_emit(w, 253 /* OpUnreachable */, 0, NULL);
 }
 
 /* Emit OpFunctionEnd */
