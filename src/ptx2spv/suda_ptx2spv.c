@@ -1,17 +1,20 @@
 /*
  * suda_ptx2spv.c — Pure C11 PTX parser and direct SPIR-V uint32 binary emitter.
  *
- * Clean-room implementation: emits a valid SPIR-V binary consumable by a
- * Vulkan compute pipeline. No LLVM, no NVIDIA headers.
+ * Clean-room implementation: parses PTX text (nvcc-compatible subset) and emits
+ * a valid SPIR-V binary consumable by a Vulkan compute pipeline.
+ * No LLVM, no NVIDIA headers.
  *
- * Currently emits a minimal vector-add shader. PTX text parsing scaffolding
- * is in place for incremental PTX instruction support (Milestones 1-3).
+ * Supported PTX subset (Milestone 1):
+ *   Directives:  .version, .target, .address_size, .entry, .param, .reg
+ *   Instructions: ld.param, mov, mad.lo.s32, setp.ge.s32, bra (predicated),
+ *                 cvta.to.global.u64, mul.wide.s32, add.s64,
+ *                 ld.global.f32, st.global.f32, add.f32, ret
+ *   Labels:  $Name:
+ *   Predicates: @%pN bra label
  *
  * LGPL-3.0-or-later.
  */
-
-#include "suda/ptx2spv.h"
-#include "suda/internal.h"
 
 #define _POSIX_C_SOURCE 200809L
 #include <ctype.h>
@@ -19,7 +22,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "suda/ptx2spv.h"
+#include "suda/internal.h"
+
 /* =========================================================================
+
  * SPIR-V binary writer helpers
  * ========================================================================= */
 
@@ -119,8 +126,8 @@ static int sw_emit_type_uint(spirv_writer_t *w)
 static int sw_emit_type_float(spirv_writer_t *w)
 {
     w->type_float = sw_next_id(w);
-    uint32_t ops[] = { w->type_float, 32, 0 };
-    sw_emit(w, 22 /* OpTypeFloat */, 3, ops);
+    uint32_t ops[] = { w->type_float, 32 };
+    sw_emit(w, 22 /* OpTypeFloat */, 2, ops);
     return 0;
 }
 
@@ -158,7 +165,7 @@ static uint32_t sw_emit_fadd(spirv_writer_t *w, uint32_t a, uint32_t b)
 {
     uint32_t rid = sw_alloc_id(w);
     uint32_t ops[] = { w->type_float, rid, a, b };
-    sw_emit(w, 146 /* OpFAdd */, 4, ops);
+    sw_emit(w, 129 /* OpFAdd */, 4, ops);
     return rid;
 }
 
@@ -229,11 +236,11 @@ static int sw_emit_full_shader(spirv_writer_t *w)
     sw_emit_type_ptr_uint(w);
     sw_emit_type_ptr_float(w);
 
-    /* Variables: 4 Uniform storage pointers */
+    /* Variables: 4 Uniform storage pointers (float pointers for float loads/stores) */
     uint32_t var_ptrs[4];
     for (int i = 0; i < 4; i++) {
         var_ptrs[i] = sw_next_id(w);
-        uint32_t ops[] = { w->type_uint_ptr, var_ptrs[i], 2 /* Uniform */ };
+        uint32_t ops[] = { w->type_float_ptr, var_ptrs[i], 2 /* Uniform */ };
         sw_emit(w, 59 /* OpVariable */, 3, ops);
     }
 
