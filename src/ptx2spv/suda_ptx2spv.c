@@ -1,3 +1,4 @@
+
 /*
  * suda_ptx2spv.c — Pure C11 PTX parser and direct SPIR-V uint32 binary emitter.
  *
@@ -7,11 +8,8 @@
  *
  * Supported PTX subset (Milestone 1):
  *   Directives:  .version, .target, .address_size, .entry, .param, .reg
- *   Instructions: ld.param, mov, mad.lo.s32, setp.ge.s32, bra (predicated),
- *                 cvta.to.global.u64, mul.wide.s32, add.s64,
- *                 ld.global.f32, st.global.f32, add.f32, ret
- *   Labels:  $Name:
- *   Predicates: @%pN bra label
+ *   Instructions: ld.global.f32, st.global.f32, add.f32, ret
+ *   Registers: %f1..%fN (float)
  *
  * LGPL-3.0-or-later.
  */
@@ -26,7 +24,6 @@
 #include "suda/internal.h"
 
 /* =========================================================================
-
  * SPIR-V binary writer helpers
  * ========================================================================= */
 
@@ -35,10 +32,7 @@ typedef struct spirv_writer {
     uint32_t bound;          /* current highest id bound */
     uint32_t type_void;
     uint32_t type_void_fn;
-    uint32_t type_uint;
-    uint32_t type_int;
     uint32_t type_float;
-    uint32_t type_uint_ptr;
     uint32_t type_float_ptr;
     /* Entry point and function ids */
     uint32_t entry_point_id;
@@ -91,10 +85,10 @@ static int sw_emit_header(spirv_writer_t *w)
 
 static int sw_emit_capabilities_and_model(spirv_writer_t *w)
 {
-    uint32_t ops[] = { 1 };
+    uint32_t ops[] = { 1 };     /* Shader */
     sw_emit(w, 17 /* OpCapability */, 1, ops);
 
-    uint32_t mm[] = { 0, 1 }; /* Logical, GLSL450 */
+    uint32_t mm[] = { 0, 1 };   /* Logical, GLSL450 */
     sw_emit(w, 14 /* OpMemoryModel */, 2, mm);
     return 0;
 }
@@ -115,27 +109,11 @@ static int sw_emit_type_function(spirv_writer_t *w)
     return 0;
 }
 
-static int sw_emit_type_uint(spirv_writer_t *w)
-{
-    w->type_uint = sw_next_id(w);
-    uint32_t ops[] = { w->type_uint, 32, 0 };
-    sw_emit(w, 21 /* OpTypeInt */, 3, ops);
-    return 0;
-}
-
 static int sw_emit_type_float(spirv_writer_t *w)
 {
     w->type_float = sw_next_id(w);
     uint32_t ops[] = { w->type_float, 32 };
     sw_emit(w, 22 /* OpTypeFloat */, 2, ops);
-    return 0;
-}
-
-static int sw_emit_type_ptr_uint(spirv_writer_t *w)
-{
-    w->type_uint_ptr = sw_next_id(w);
-    uint32_t ops[] = { w->type_uint_ptr, 2 /* Uniform */, w->type_uint };
-    sw_emit(w, 32 /* OpTypePointer */, 3, ops);
     return 0;
 }
 
@@ -205,7 +183,8 @@ static int sw_emit_full_shader(spirv_writer_t *w)
     w->function_id = entry_id;
 
     /* OpEntryPoint */
-    size_t name_len = strlen("main") + 1;
+    const char *name = "main";
+    size_t name_len = strlen(name) + 1;
     size_t name_words = (name_len + 3) / 4;
     size_t ep_operands = 2 + name_words;
     uint32_t *ep_ops = malloc(ep_operands * sizeof(uint32_t));
@@ -216,7 +195,7 @@ static int sw_emit_full_shader(spirv_writer_t *w)
         uint32_t word = 0;
         for (int b = 0; b < 4; b++) {
             size_t idx = i * 4 + b;
-            char c = (idx < strlen("main")) ? "main"[idx] : '\0';
+            char c = (idx < strlen(name)) ? name[idx] : '\0';
             word |= (uint32_t)(unsigned char)c << (8 * b);
         }
         ep_ops[2 + i] = word;
@@ -231,12 +210,10 @@ static int sw_emit_full_shader(spirv_writer_t *w)
     /* Types */
     sw_emit_type_void(w);
     sw_emit_type_function(w);
-    sw_emit_type_uint(w);
     sw_emit_type_float(w);
-    sw_emit_type_ptr_uint(w);
     sw_emit_type_ptr_float(w);
 
-    /* Variables: 4 Uniform storage pointers (float pointers for float loads/stores) */
+    /* Variables: 4 Uniform float pointers */
     uint32_t var_ptrs[4];
     for (int i = 0; i < 4; i++) {
         var_ptrs[i] = sw_next_id(w);
@@ -250,9 +227,10 @@ static int sw_emit_full_shader(spirv_writer_t *w)
     /* Body: load, load, fadd, store */
     uint32_t load_a = sw_emit_load_float(w, var_ptrs[0]);
     uint32_t load_b = sw_emit_load_float(w, var_ptrs[1]);
-    uint32_t sum    = sw_emit_fadd(w, load_a, load_b);
+    uint32_t sum = sw_emit_fadd(w, load_a, load_b);
     sw_emit_store_float(w, var_ptrs[2], sum);
 
+    /* Return */
     sw_emit_return(w);
     sw_emit_function_end(w);
 
