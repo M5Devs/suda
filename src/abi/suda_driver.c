@@ -91,10 +91,17 @@ SUDA_API suda_result_t sudaDeviceGet(suda_device_t *device, int ordinal)
 SUDA_API suda_result_t sudaDeviceGetProperties(suda_device_prop_t *prop,
                                                suda_device_t device)
 {
-    if (!prop || !device)
+    if (!prop)
         return SUDA_ERROR_INVALID_VALUE;
     if (!g_driver_initialized)
         return SUDA_ERROR_NOT_INITIALIZED;
+
+    /* Device handle 0 (NULL) means ordinal 0. */
+    if (!device) {
+        suda_result_t r = suda_vk_device_get_default(&device);
+        if (r != SUDA_SUCCESS)
+            return r;
+    }
 
     return suda_vk_device_properties(prop, device);
 }
@@ -137,10 +144,17 @@ SUDA_API suda_result_t sudaCtxCreate(suda_context_t *ctx, unsigned int flags,
                                      suda_device_t device)
 {
     (void)flags;
-    if (!ctx || !device)
+    if (!ctx)
         return SUDA_ERROR_INVALID_VALUE;
     if (!g_driver_initialized)
         return SUDA_ERROR_NOT_INITIALIZED;
+
+    /* Device handle 0 (NULL) means ordinal 0. */
+    if (!device) {
+        suda_result_t r = suda_vk_device_get_default(&device);
+        if (r != SUDA_SUCCESS)
+            return r;
+    }
 
     return suda_vk_context_create(ctx, device);
 }

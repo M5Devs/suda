@@ -1,4 +1,3 @@
-
 /*
  * suda_ptx2spv.c — Pure C11 PTX parser and direct SPIR-V uint32 binary emitter.
  *
@@ -133,7 +132,9 @@ typedef struct spirv_writer {
     uint32_t bound;
     uint32_t type_void;
     uint32_t type_void_fn;
+    uint32_t type_uint;
     uint32_t type_float;
+    uint32_t type_uint_ptr;
     uint32_t type_float_ptr;
     uint32_t entry_point_id;
     uint32_t function_id;
@@ -203,11 +204,27 @@ static int sw_emit_type_function(spirv_writer_t *w)
     return 0;
 }
 
+static int sw_emit_type_uint(spirv_writer_t *w)
+{
+    w->type_uint = sw_next_id(w);
+    uint32_t ops[] = { w->type_uint, 32, 0 };
+    sw_emit(w, 21 /* OpTypeInt */, 3, ops);
+    return 0;
+}
+
 static int sw_emit_type_float(spirv_writer_t *w)
 {
     w->type_float = sw_next_id(w);
     uint32_t ops[] = { w->type_float, 32 };
     sw_emit(w, 22 /* OpTypeFloat */, 2, ops);
+    return 0;
+}
+
+static int sw_emit_type_ptr_uint(spirv_writer_t *w)
+{
+    w->type_uint_ptr = sw_next_id(w);
+    uint32_t ops[] = { w->type_uint_ptr, 2 /* Uniform */, w->type_uint };
+    sw_emit(w, 32 /* OpTypePointer */, 3, ops);
     return 0;
 }
 
@@ -303,7 +320,9 @@ static int sw_emit_full_shader(spirv_writer_t *w)
     /* Types */
     sw_emit_type_void(w);
     sw_emit_type_function(w);
+    sw_emit_type_uint(w);
     sw_emit_type_float(w);
+    sw_emit_type_ptr_uint(w);
     sw_emit_type_ptr_float(w);
 
     /* Variables: 4 Uniform storage pointers */

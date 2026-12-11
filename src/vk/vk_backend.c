@@ -138,11 +138,14 @@ void suda_vk_shutdown(void)
     suda_shader_cache_reset(&g_shader_cache);
 
     if (g_vk_device != VK_NULL_HANDLE) {
-        g_vk.vkDeviceWaitIdle(g_vk_device);
-        g_vk.vkDestroyDevice(g_vk_device, NULL);
+        if (g_vk.vkDeviceWaitIdle)
+            g_vk.vkDeviceWaitIdle(g_vk_device);
+        if (g_vk.vkDestroyDevice)
+            g_vk.vkDestroyDevice(g_vk_device, NULL);
     }
     if (g_vk_instance != VK_NULL_HANDLE) {
-        g_vk.vkDestroyInstance(g_vk_instance, NULL);
+        if (g_vk.vkDestroyInstance)
+            g_vk.vkDestroyInstance(g_vk_instance, NULL);
     }
 
     suda_vk_unload_libvulkan();
@@ -177,6 +180,11 @@ suda_result_t suda_vk_device_get(suda_device_t *device, int ordinal)
     /* Our device handles are pointers to the device table entries. */
     *device = (suda_device_t)&g_devices[ordinal];
     return SUDA_SUCCESS;
+}
+
+suda_result_t suda_vk_device_get_default(suda_device_t *device)
+{
+    return suda_vk_device_get(device, 0);
 }
 
 suda_result_t suda_vk_device_properties(suda_device_prop_t *prop,
