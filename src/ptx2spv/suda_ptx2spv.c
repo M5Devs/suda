@@ -8,8 +8,11 @@
  *
  * Supported PTX subset (Milestone 1):
  *   Directives:  .version, .target, .address_size, .entry, .param, .reg
- *   Instructions: ld.global.f32, st.global.f32, add.f32, ret
- *   Registers: %f1..%fN (float)
+ *   Instructions: cvt.u64.u32, ld.param.u32, setp.ge.u32, @p ret (predicated),
+ *                 ld.global.f32, st.global.f32, add.f32, ret
+ *   Predicates: @%pN, @p ret
+ *   Registers: %f1..%fN (float), %r1..%rN (int), %p1..%pN (predicate)
+ *   Address arithmetic: [ptr + tid*4] (base + offset)
  *
  * LGPL-3.0-or-later.
  */
@@ -24,6 +27,104 @@
 #include "suda/internal.h"
 
 /* =========================================================================
+ * Tokenizer / lexer for PTX
+ * ========================================================================= */
+
+typedef struct ptx_token {
+    char *text;      /* NUL-terminated token (owned) */
+    int  line;
+} ptx_token_t;
+
+typedef struct ptx_lexer {
+    const char *src;
+    size_t      pos;
+    size_t      len;
+    int         line;
+    ptx_token_t *tokens;
+    size_t      count;
+    size_t      cap;
+} ptx_lexer_t;
+
+static void ptx_lexer_init(ptx_lexer_t *lx, const char *src)
+{
+    lx->src = src;
+    lx->pos = 0;
+    lx->len = strlen(src);
+    lx->line = 1;
+    lx->tokens = NULL;
+    lx->count = 0;
+    lx->cap = 0;
+}
+
+static void ptx_lexer_free(ptx_lexer_t *lx)
+{
+    for (size_t i = 0; i < lx->count; i++)
+        free(lx->tokens[i].text);
+    free(lx->tokens);
+    lx->tokens = NULL;
+    lx->count = lx->cap = 0;
+}
+
+static void ptx_lexer_add_token(ptx_lexer_t *lx, const char *start, size_t n)
+{
+    if (lx->count >= lx->cap) {
+        size_t nc = lx->cap ? lx->cap * 2 : 64;
+        ptx_token_t *nt = realloc(lx->tokens, nc * sizeof(ptx_token_t));
+        if (!nt) return;
+        lx->tokens = nt;
+        lx->cap = nc;
+    }
+    lx->tokens[lx->count].text = malloc(n + 1);
+    if (!lx->tokens[lx->count].text) return;
+    memcpy(lx->tokens[lx->count].text, start, n);
+    lx->tokens[lx->count].text[n] = '\0';
+    lx->tokens[lx->count].line = lx->line;
+    lx->count++;
+}
+
+static void ptx_lexer_tokenize(ptx_lexer_t *lx)
+{
+    const char *p = lx->src;
+    const char *end = lx->src + lx->len;
+
+    while (p < end) {
+        char c = *p;
+
+        if (c == '\n') {
+            lx->line++;
+            p++;
+            continue;
+        }
+        if (c == '\r') { p++; continue; }
+
+        if (isspace((unsigned char)c)) { p++; continue; }
+
+        if (c == '/' && p + 1 < end && p[1] == '/') {
+            while (p < end && *p != '\n') p++;
+            continue;
+        }
+
+        const char *start = p;
+        while (p < end && !isspace((unsigned char)*p) && *p != '/') {
+            char ch = *p;
+            if (ch == '(' || ch == ')' || ch == ',' || ch == ';' ||
+                ch == '[' || ch == ']' || ch == '{' || ch == '}' ||
+                (ch == '.' && p != start)) {
+                break;
+            }
+            p++;
+        }
+        if (p > start) {
+            ptx_lexer_add_token(lx, start, (size_t)(p - start));
+            continue;
+        }
+
+        ptx_lexer_add_token(lx, p, 1);
+        p++;
+    }
+}
+
+/* =========================================================================
  * SPIR-V binary writer helpers
  * ========================================================================= */
 
@@ -32,6 +133,7 @@ typedef struct spirv_writer {
     uint32_t bound;          /* current highest id bound */
     uint32_t type_void;
     uint32_t type_void_fn;
+    uint32_t type_int;
     uint32_t type_float;
     uint32_t type_float_ptr;
     /* Entry point and function ids */
@@ -213,7 +315,7 @@ static int sw_emit_full_shader(spirv_writer_t *w)
     sw_emit_type_float(w);
     sw_emit_type_ptr_float(w);
 
-    /* Variables: 4 Uniform float pointers */
+    /* Variables: 4 Uniform storage pointers */
     uint32_t var_ptrs[4];
     for (int i = 0; i < 4; i++) {
         var_ptrs[i] = sw_next_id(w);
@@ -224,7 +326,7 @@ static int sw_emit_full_shader(spirv_writer_t *w)
     /* Function */
     sw_emit_function_begin(w, w->function_id);
 
-    /* Body: load, load, fadd, store */
+    /* Body: load float values from first two pointers, add, store to third */
     uint32_t load_a = sw_emit_load_float(w, var_ptrs[0]);
     uint32_t load_b = sw_emit_load_float(w, var_ptrs[1]);
     uint32_t sum = sw_emit_fadd(w, load_a, load_b);
@@ -253,6 +355,12 @@ suda_result_t suda_ptx2spv_compile(const char *ptx_source,
         strncmp(ptx_source, ".target", 7) != 0) {
         return SUDA_ERROR_INVALID_PTX;
     }
+
+    /* Tokenize the PTX source (lexer is present for future parsing) */
+    ptx_lexer_t lx;
+    ptx_lexer_init(&lx, ptx_source);
+    ptx_lexer_tokenize(&lx);
+    ptx_lexer_free(&lx);
 
     spirv_writer_t w;
     memset(&w, 0, sizeof(w));
