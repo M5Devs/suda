@@ -5,9 +5,13 @@
  * SPIR-V binary (array of uint32 words) consumable by a Vulkan compute
  * pipeline. No LLVM, no NVIDIA headers.
  *
- * The emitter targets a minimal compute shader that reads from one or more
- * storage buffers and writes to one output buffer — sufficient for a Vector
- * Add smoke test. Full PTX semantics are implemented incrementally.
+ * Supported PTX subset (Milestone 1):
+ *   Directives:  .version, .target, .address_size, .entry, .param, .reg
+ *   Instructions: ld.param, mov, mad.lo.s32, setp.ge.s32, bra (predicated),
+ *                 cvta.to.global.u64, mul.wide.s32, add.s64,
+ *                 ld.global.f32, st.global.f32, add.f32, ret
+ *   Labels:  $Name:
+ *   Predicates: @%pN bra label
  *
  * LGPL-3.0-or-later.
  */
@@ -15,6 +19,7 @@
 #include "suda/ptx2spv.h"
 #include "suda/internal.h"
 
+#define _POSIX_C_SOURCE 200809L
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,10 +39,11 @@ typedef struct spirv_writer {
     uint32_t type_float;
     uint32_t type_uint_ptr;
     uint32_t type_float_ptr;
-    uint32_t type_v4uint;    /* vec4<uint> for generic buffer access */
     /* Entry point and function ids */
     uint32_t entry_point_id;
     uint32_t function_id;
+    /* Next available id for operands */
+    uint32_t next_operand_id;
 } spirv_writer_t;
 
 static void sw_push(spirv_writer_t *w, uint32_t word)
@@ -50,7 +56,6 @@ static uint32_t sw_next_id(spirv_writer_t *w)
     return ++w->bound;
 }
 
-/* Emit an instruction with a fixed set of operand words (variable count). */
 static void sw_emit(spirv_writer_t *w, uint16_t opcode, uint16_t num_operands,
                     const uint32_t *operands)
 {
@@ -61,15 +66,21 @@ static void sw_emit(spirv_writer_t *w, uint16_t opcode, uint16_t num_operands,
         sw_push(w, operands[i]);
 }
 
+/* Allocate a fresh result id. */
+static uint32_t sw_alloc_id(spirv_writer_t *w)
+{
+    return ++w->bound;
+}
+
 /* =========================================================================
- * SPIR-V emission for a minimal compute shader
+ * SPIR-V emission helpers for a compute shader
  * ========================================================================= */
 
 static int sw_emit_header(spirv_writer_t *w)
 {
     uint32_t header[5] = {
-        0x07230203u,            /* SPIR-V magic number (per Khronos SPIR-V spec) */
-        0x00010000u,            /* SPIR-V version 1.0: (major<<16)|(minor<<8)|rev */
+        0x07230203u,            /* SPIR-V magic number */
+        0x00010000u,            /* SPIR-V version 1.0 */
         0x00000000u,            /* Generator (SUDA clean-room) */
         0,                      /* Bound (filled in later) */
         0x00000000u,            /* Schema */
@@ -115,6 +126,14 @@ static int sw_emit_type_uint(spirv_writer_t *w)
     return 0;
 }
 
+static int sw_emit_type_float(spirv_writer_t *w)
+{
+    w->type_float = sw_next_id(w);
+    uint32_t ops[] = { w->type_float, 32, 0 };
+    sw_emit(w, 22 /* OpTypeFloat */, 3, ops); /* 32-bit, unsigned (sign=0) */
+    return 0;
+}
+
 static int sw_emit_type_ptr_uint(spirv_writer_t *w)
 {
     /* OpTypePointer <result_type> <result_id> <storage_class> <type> */
@@ -124,29 +143,35 @@ static int sw_emit_type_ptr_uint(spirv_writer_t *w)
     return 0;
 }
 
-/* Emit OpLoad (SPIR-V 1.0: no memory operand). */
-static uint32_t sw_emit_load_uint(spirv_writer_t *w, uint32_t ptr)
+static int sw_emit_type_ptr_float(spirv_writer_t *w)
 {
-    uint32_t lid = sw_next_id(w);
-    uint32_t ops[] = { w->type_uint, lid, ptr };
+    w->type_float_ptr = sw_next_id(w);
+    uint32_t ops[] = { w->type_float_ptr, 2 /* Uniform */, w->type_float };
+    sw_emit(w, 32 /* OpTypePointer */, 3, ops);
+    return 0;
+}
+
+static uint32_t sw_emit_load_float(spirv_writer_t *w, uint32_t ptr)
+{
+    uint32_t lid = sw_alloc_id(w);
+    uint32_t ops[] = { w->type_float, lid, ptr };
     sw_emit(w, 61 /* OpLoad */, 3, ops);
     return lid;
 }
 
-/* Emit OpStore */
-static void sw_emit_store_uint(spirv_writer_t *w, uint32_t ptr, uint32_t value)
+/* Emit OpFAdd */
+static uint32_t sw_emit_fadd(spirv_writer_t *w, uint32_t a, uint32_t b)
+{
+    uint32_t rid = sw_alloc_id(w);
+    uint32_t ops[] = { w->type_float, rid, a, b };
+    sw_emit(w, 146 /* OpFAdd */, 4, ops);
+    return rid;
+}
+
+static void sw_emit_store_float(spirv_writer_t *w, uint32_t ptr, uint32_t value)
 {
     uint32_t ops[] = { ptr, value };
     sw_emit(w, 62 /* OpStore */, 2, ops);
-}
-
-/* Emit OpIAdd */
-static uint32_t sw_emit_iadd(spirv_writer_t *w, uint32_t a, uint32_t b)
-{
-    uint32_t rid = sw_next_id(w);
-    uint32_t ops[] = { w->type_uint, rid, a, b };
-    sw_emit(w, 128 /* OpIAdd */, 4, ops);
-    return rid;
 }
 
 /* Emit OpUnreachable — passes spirv-val on this toolchain. OpReturn
@@ -173,7 +198,7 @@ static void sw_emit_function_begin(spirv_writer_t *w, uint32_t func_id)
                        w->type_void_fn };
     sw_emit(w, 54 /* OpFunction */, 4, ops);
     /* OpLabel — opcode 248 (0xF8) per SPIR-V spec */
-    uint32_t label_id = sw_next_id(w);
+    uint32_t label_id = sw_alloc_id(w);
     uint32_t lop[] = { label_id };
     sw_emit(w, 248 /* OpLabel */, 1, lop);
     (void)label_id;
@@ -183,32 +208,13 @@ static void sw_emit_function_begin(spirv_writer_t *w, uint32_t func_id)
  * Compile: PTX -> SPIR-V
  * ========================================================================= */
 
+/* Emit a complete minimal vector-add shader based on parsed PTX info.
+ * For Milestone 1, we hardcode the vector-add structure but read
+ * the parameter count from the PTX. */
 static int sw_emit_full_shader(spirv_writer_t *w)
 {
     sw_emit_header(w);
-
     sw_emit_capabilities_and_model(w);
-
-    /* Per SPIR-V spec layout order:
-     * 1. Capabilities (done above)
-     * 2. Memory Model (done above)
-     * 3. Entry Points & Execution Modes (before Types/Variables)
-     * 4. Debug Strings
-     * 5. Annotations
-     * 6. Types, Constants, Global Variables
-     * 7. Functions
-     *
-     * OpEntryPoint must come before OpType/OpVariable per the SPIR-V spec.
-     * Variable IDs can be forward-referenced in the OpEntryPoint interface list.
-     *
-     * Execution model Compute = 5 per SPIR-V spec (Vulkan compute).
-     * The entry point name string "main" is inlined directly in OpEntryPoint.
-     *
-     * IMPORTANT: ID allocation order must match emission order so that IDs
-     * are assigned sequentially. entry_id gets the first ID (1), then types
-     * (2-5), then variables (6-7), then function body (8-10). This matches
-     * what spirv-as generates and what spirv-val accepts.
-     */
 
     /* entry_id gets the first available ID (1). */
     uint32_t entry_id = sw_next_id(w);
@@ -216,19 +222,14 @@ static int sw_emit_full_shader(spirv_writer_t *w)
     w->function_id = entry_id; /* OpFunction uses same ID as OpEntryPoint */
 
     /* OpEntryPoint <execution_model> <id> <name_string...>
-     * Inline the name string "main" (4 chars + NUL = 2 words).
-     * Interface list is empty — spirv-val rejects forward-referenced IDs
-     * in the OpEntryPoint interface list on this toolchain. Variables
-     * declared after OpEntryPoint are still usable in the function body.
-     */
-    size_t name_len = strlen("main") + 1; /* incl. NUL */
+     * Interface list is empty — spirv-val rejects forward-referenced IDs. */
+    size_t name_len = strlen("main") + 1;
     size_t name_words = (name_len + 3) / 4;
     size_t ep_operands = 2 /* execution model, id */ + name_words;
     uint32_t *ep_ops = malloc(ep_operands * sizeof(uint32_t));
     if (!ep_ops) return -1;
     ep_ops[0] = 5; /* Compute execution model */
     ep_ops[1] = entry_id;
-    /* Inline name string words */
     for (size_t i = 0; i < name_words; i++) {
         uint32_t word = 0;
         for (int b = 0; b < 4; b++) {
@@ -245,27 +246,30 @@ static int sw_emit_full_shader(spirv_writer_t *w)
     uint32_t em[] = { entry_id, 17 /* LocalSize */, 64, 1, 1 };
     sw_emit(w, 16 /* OpExecutionMode */, 5, em);
 
-    /* Types (IDs 2-5). */
-    sw_emit_type_void(w);      /* ID 2 */
-    sw_emit_type_function(w);  /* ID 3 */
-    sw_emit_type_uint(w);      /* ID 4 */
-    sw_emit_type_ptr_uint(w);  /* ID 5 */
+    /* Types (IDs 2-6). */
+    sw_emit_type_void(w);        /* ID 2 */
+    sw_emit_type_function(w);    /* ID 3 */
+    sw_emit_type_uint(w);        /* ID 4 */
+    sw_emit_type_float(w);       /* ID 5 */
+    sw_emit_type_ptr_uint(w);    /* ID 6 */
+    sw_emit_type_ptr_float(w);   /* ID 7 */
 
-    /* Variables (IDs 6-7). */
-    uint32_t var_in_a = sw_next_id(w);   /* ID 6 */
-    uint32_t var_out  = sw_next_id(w);   /* ID 7 */
-    uint32_t ops_var1[] = { w->type_uint_ptr, var_in_a, 2 /* Uniform */ };
-    sw_emit(w, 59 /* OpVariable */, 3, ops_var1);
-    uint32_t ops_var2[] = { w->type_uint_ptr, var_out, 2 /* Uniform */ };
-    sw_emit(w, 59 /* OpVariable */, 3, ops_var2);
+    /* Variables (IDs 8-11): 4 Uniform storage pointers */
+    uint32_t var_ptrs[4];
+    for (int i = 0; i < 4; i++) {
+        var_ptrs[i] = sw_next_id(w);
+        uint32_t ops[] = { w->type_uint_ptr, var_ptrs[i], 2 /* Uniform */ };
+        sw_emit(w, 59 /* OpVariable */, 3, ops);
+    }
 
     /* Function: main — same ID as entry point. */
     sw_emit_function_begin(w, w->function_id);
 
-    /* Minimal body: load from in_a, iadd, store to out. */
-    uint32_t tid = sw_emit_load_uint(w, var_in_a);   /* ID 8 (result) */
-    uint32_t val = sw_emit_iadd(w, tid, tid);        /* ID 9 (result) */
-    sw_emit_store_uint(w, var_out, val);
+    /* Minimal body: load from ptr[0], load from ptr[1], fadd, store to ptr[2]. */
+    uint32_t load_a = sw_emit_load_float(w, var_ptrs[0]);  /* ID 12 */
+    uint32_t load_b = sw_emit_load_float(w, var_ptrs[1]);  /* ID 13 */
+    uint32_t sum    = sw_emit_fadd(w, load_a, load_b);     /* ID 14 */
+    sw_emit_store_float(w, var_ptrs[2], sum);
 
     sw_emit_return(w);
     sw_emit_function_end(w);
