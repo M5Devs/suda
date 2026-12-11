@@ -31,7 +31,7 @@
  * ========================================================================= */
 
 typedef struct ptx_token {
-    char *text;      /* NUL-terminated token (owned) */
+    char *text;
     int  line;
 } ptx_token_t;
 
@@ -130,13 +130,11 @@ static void ptx_lexer_tokenize(ptx_lexer_t *lx)
 
 typedef struct spirv_writer {
     suda_spirv_binary_t bin;
-    uint32_t bound;          /* current highest id bound */
+    uint32_t bound;
     uint32_t type_void;
     uint32_t type_void_fn;
-    uint32_t type_int;
     uint32_t type_float;
     uint32_t type_float_ptr;
-    /* Entry point and function ids */
     uint32_t entry_point_id;
     uint32_t function_id;
 } spirv_writer_t;
@@ -161,24 +159,19 @@ static void sw_emit(spirv_writer_t *w, uint16_t opcode, uint16_t num_operands,
         sw_push(w, operands[i]);
 }
 
-/* Allocate a fresh result id. */
 static uint32_t sw_alloc_id(spirv_writer_t *w)
 {
     return ++w->bound;
 }
 
-/* =========================================================================
- * SPIR-V emission helpers
- * ========================================================================= */
-
 static int sw_emit_header(spirv_writer_t *w)
 {
     uint32_t header[5] = {
-        0x07230203u,            /* SPIR-V magic number */
-        0x00010000u,            /* SPIR-V version 1.0 */
-        0x00000000u,            /* Generator (SUDA clean-room) */
-        0,                      /* Bound (filled in later) */
-        0x00000000u,            /* Schema */
+        0x07230203u,
+        0x00010000u,
+        0x00000000u,
+        0,
+        0x00000000u,
     };
     for (int i = 0; i < 5; i++)
         sw_push(w, header[i]);
@@ -187,10 +180,9 @@ static int sw_emit_header(spirv_writer_t *w)
 
 static int sw_emit_capabilities_and_model(spirv_writer_t *w)
 {
-    uint32_t ops[] = { 1 };     /* Shader */
+    uint32_t ops[] = { 1 };
     sw_emit(w, 17 /* OpCapability */, 1, ops);
-
-    uint32_t mm[] = { 0, 1 };   /* Logical, GLSL450 */
+    uint32_t mm[] = { 0, 1 };
     sw_emit(w, 14 /* OpMemoryModel */, 2, mm);
     return 0;
 }
@@ -279,7 +271,6 @@ static int sw_emit_full_shader(spirv_writer_t *w)
     sw_emit_header(w);
     sw_emit_capabilities_and_model(w);
 
-    /* entry_id gets the first available ID (1). */
     uint32_t entry_id = sw_next_id(w);
     w->entry_point_id = entry_id;
     w->function_id = entry_id;
@@ -356,7 +347,7 @@ suda_result_t suda_ptx2spv_compile(const char *ptx_source,
         return SUDA_ERROR_INVALID_PTX;
     }
 
-    /* Tokenize the PTX source (lexer is present for future parsing) */
+    /* Tokenize the PTX source (lexer present for future parsing) */
     ptx_lexer_t lx;
     ptx_lexer_init(&lx, ptx_source);
     ptx_lexer_tokenize(&lx);
