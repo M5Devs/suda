@@ -21,9 +21,9 @@ SRCS         := $(ABI_SRCS) $(FATBIN_SRCS) $(PTX2SPV_SRCS) $(VK_SRCS)
 
 OBJS := $(SRCS:.c=.o)
 
-TEST_SRCS := tests/test_vector_add.c tests/test_vulkan_smoke.c tests/test_spirv_validation.c tests/test_saxpy.c tests/test_vector_mul.c tests/test_shared_reduction.c tests/test_multi_block.c tests/test_loop.c
+TEST_SRCS := tests/test_vector_add.c tests/test_vulkan_smoke.c tests/test_spirv_validation.c tests/test_saxpy.c tests/test_vector_mul.c tests/test_shared_reduction.c tests/test_multi_block.c tests/test_loop.c tests/test_sgemm_tiled.c
 TEST_OBJS := $(TEST_SRCS:.c=.o)
-TEST_BINS := tests/test_vector_add tests/test_vulkan_smoke tests/test_spirv_validation tests/test_saxpy tests/test_vector_mul tests/test_shared_reduction tests/test_multi_block tests/test_loop
+TEST_BINS := tests/test_vector_add tests/test_vulkan_smoke tests/test_spirv_validation tests/test_saxpy tests/test_vector_mul tests/test_shared_reduction tests/test_multi_block tests/test_loop tests/test_sgemm_tiled
 
 LIB_TARGET := libsuda.a
 SHARED_TARGET := libsuda.so
@@ -69,6 +69,9 @@ tests/test_multi_block: tests/test_multi_block.o $(LIB_TARGET)
 
 tests/test_loop: tests/test_loop.o $(LIB_TARGET)
 	$(CC) $(CFLAGS) -o $@ tests/test_loop.o -L. -lsuda $(LDLIBS)
+
+tests/test_sgemm_tiled: tests/test_sgemm_tiled.o $(LIB_TARGET)
+	$(CC) $(CFLAGS) -o $@ tests/test_sgemm_tiled.o -L. -lsuda $(LDLIBS)
 
 test: $(TEST_BINS)
 	@set -e; \

@@ -278,6 +278,8 @@ typedef struct ptx_src {
     char       name[32];
     int        imm;
     int        comp;   /* .x/.y/.z component for special registers */
+    int        is_float_imm;
+    float      fimm;
 } ptx_src_t;
 
 /* Address expression in reverse-polish notation (evaluates to a byte offset). */
@@ -472,6 +474,15 @@ static ptx_src_t ptx_resolve_src(ptx_program_t *pg, const char *tok)
         return s;
     }
 
+    if (tok[0] == '0' && (tok[1] == 'f' || tok[1] == 'F') &&
+        strlen(tok) > 2) {
+        uint32_t bits = (uint32_t)strtoul(tok + 2, NULL, 16);
+        s.kind = SK_IMM;
+        s.is_float_imm = 1;
+        memcpy(&s.fimm, &bits, sizeof(float));
+        return s;
+    }
+
     if (ptx_is_number(tok)) {
         s.kind = SK_IMM;
         s.imm = (int)strtol(tok, NULL, 0);
@@ -601,7 +612,7 @@ static void ptx_parse_addr(ptx_program_t *pg, ptx_addr_t *addr,
         if (sidx >= 0) {
             addr->base_kind = AB_SHARED;
             addr->base_index = sidx;
-        } else if (base[0] == '%') {
+        } else if (!ptx_is_number(base)) {
             addr->base_kind = AB_REG;
             addr->base_index = ptx_reg_get(pg, base, RT_I64);
         }
@@ -1127,7 +1138,9 @@ static void sw_emit_constants(sw_t *w)
     for (int i = 0; i < pg->inst_count; i++) {
         ptx_instr_t *in = &pg->insts[i];
         for (int s = 0; s < in->src_count; s++)
-            if (in->src[s].kind == SK_IMM) FADD((float)in->src[s].imm);
+            if (in->src[s].kind == SK_IMM)
+                FADD(in->src[s].is_float_imm ? in->src[s].fimm
+                                             : (float)in->src[s].imm);
     }
     for (int i = 0; i < fn; i++) {
         uint32_t raw; memcpy(&raw, &fvals[i], 4);
@@ -1311,7 +1324,7 @@ static uint32_t sw_src_uint(sw_t *w, const ptx_src_t *s)
 static uint32_t sw_src_float(sw_t *w, const ptx_src_t *s)
 {
     if (s->kind == SK_IMM)
-        return sw_const_float(w, (float)s->imm);
+        return sw_const_float(w, s->is_float_imm ? s->fimm : (float)s->imm);
     if (s->kind == SK_REG) {
         int idx = ptx_reg_find(w->pg, s->name);
         if (idx >= 0 && w->pg->regs[idx].id)
@@ -1524,11 +1537,12 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
                 uint32_t voff = (valr >= 0)
                                     ? sw_reg_value_u32(w, valr)
                                     : sw_src_uint(w, &in->src[in->src_count - 1]);
-                uint32_t noff = poff;
+                uint32_t base_off = poff ? poff : sw_const_uint(w, 0);
+                uint32_t noff = base_off;
                 if (voff) {
                     uint32_t s = sw_id(w);
                     sw_emit4(w, is_sub ? OP_ISUB : OP_IADD, w->id_uint,
-                             s, poff, voff);
+                             s, base_off, voff);
                     noff = s;
                 }
                 w->pg->regs[in->dst_reg].prov_binding = pb;

@@ -59,7 +59,8 @@ src/abi/          clean-room libcuda Driver API & libcudart Runtime API shims
 src/fatbin/       ELF / Fatbin parser & PTX extractor
 src/ptx2spv/      Pure C11 PTX parser + direct SPIR-V uint32 binary emitter
 src/vk/           Vulkan Compute backend (device enum, VRAM, bounded cache)
-tests/            Vector Add test + SPIR-V validation test + Vulkan smoke test
+tests/            Vector Add, SAXPY, reduction, multi-block 2D, loops, tiled
+                  SGEMM + SPIR-V validation + Vulkan smoke test
 ```
 
 ## Engineering Rules (AGENTS.md)
@@ -83,6 +84,32 @@ All contributions must follow the strict rules in `AGENTS.md`:
 | **0.4 (Vulkan compute)** | Full Vulkan pipeline: shader modules, compute pipelines, descriptor sets, command buffers, kernel launch. |
 | **0.5 (memory model)** | Device allocation, H2D/D2H/D2D copies, streams, events, synchronization. |
 | **1.0 (beta)** | Vector Add end-to-end on AMD/Intel/legacy NVIDIA, bounded in-memory shader cache, CI with `spirv-val`. |
+
+### Milestone 0.3 — implemented
+
+The PTX→SPIR-V emitter now lowers real control flow and 2D indexing:
+
+- **Multi-block 2D grids** — `%tid.x/.y/.z`, `%ctaid.x/.y`, `%nctaid.x/.y` map to
+  `LocalInvocationId` / `WorkgroupId` / `NumWorkgroups` component extracts;
+  integer index math (`mad.lo.s32`, `mul.lo.s32`, `add.s32`) and RPN byte-offset
+  addressing (`[ptr + i*4]`).
+- **64-bit addressing** — `cvta.to.global` carries buffer provenance; `mul.wide.s32`
+  and `add.s64` build 64-bit offsets so `ld.global`/`st.global` use
+  `OpAccessChain` on the right binding.
+- **Real loops** — labels and `bra`/`@p bra` become structured
+  `OpLoopMerge` + `OpPhi` with a dedicated continue block; loop-carried registers
+  are renamed through phis, including nested loops.
+- **Float immediates** — PTX hex floats (`0f3f800000`) decode to the exact
+  `float` bit pattern.
+- **2D tiled SGEMM** — a 16×16 shared-memory tiled kernel (`.shared` tiles,
+  `bar.sync`, k-loop, `fma.f32`) computes `C = A*B` and matches a host reference.
+
+Every emitted kernel (vector add, SAXPY, vector mul, reduction, multi-block,
+loop, SGEMM) is validated with `spirv-val`. The SGEMM kernel is written in
+nvcc-style PTX (`cvta.to.global`, `mul.wide.s32`, `add.s64`, labels/`bra`,
+`.shared`, `bar.sync`), which exercises the `nvcc --ptx` compatibility surface;
+the CI image does not ship `nvcc`, so that kernel stands in for a live
+`nvcc --ptx` round-trip.
 
 ## License
 
