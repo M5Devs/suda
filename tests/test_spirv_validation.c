@@ -570,6 +570,63 @@ static const char *k_dequant_val =
     "    ret;\n"
     "}\n";
 
+static const char *k_rmsnorm_val =
+    ".version 7.0\n"
+    ".target smpx\n"
+    ".address_size 64\n"
+    ".shared .f32 smem[4];\n"
+    ".entry rmsnorm(\n"
+    "    .param .u64 ptr_x,\n"
+    "    .param .u64 ptr_g,\n"
+    "    .param .u64 ptr_y,\n"
+    "    .param .u32 n\n"
+    ")\n"
+    "{\n"
+    "    .u32 lid; .u32 bx; .u32 idx; .u32 n_reg;\n"
+    "    .f32 xv; .f32 gv; .f32 sq; .f32 ss; .f32 mean; .f32 rms;\n"
+    "    .f32 nf; .f32 a; .f32 b; .f32 o;\n"
+    "    .u64 px; .u64 pg; .u64 py; .u64 rd1;\n"
+    "    .pred p;\n"
+    "    mov.u32 lid, %tid.x;\n"
+    "    mov.u32 bx, %ctaid.x;\n"
+    "    ld.param.u32 n_reg, [n];\n"
+    "    cvt.rn.f32.s32 nf, n_reg;\n"
+    "    mul.lo.s32 idx, bx, n_reg;\n"
+    "    add.s32 idx, idx, lid;\n"
+    "    mul.wide.s32 rd1, idx, 4;\n"
+    "    cvta.to.global.u64 px, ptr_x;\n"
+    "    cvta.to.global.u64 pg, ptr_g;\n"
+    "    cvta.to.global.u64 py, ptr_y;\n"
+    "    add.s64 px, px, rd1;\n"
+    "    add.s64 py, py, rd1;\n"
+    "    ld.global.f32 xv, [px];\n"
+    "    ld.global.f32 gv, [pg + lid*4];\n"
+    "    mul.f32 sq, xv, xv;\n"
+    "    st.shared.f32 [smem + lid*4], sq;\n"
+    "    bar.sync;\n"
+    "    setp.lt.u32 p, lid, 2;\n"
+    "    @p ld.shared.f32 a, [smem + lid*4];\n"
+    "    @p ld.shared.f32 b, [smem + (lid+2)*4];\n"
+    "    @p add.f32 o, a, b;\n"
+    "    @p st.shared.f32 [smem + lid*4], o;\n"
+    "    bar.sync;\n"
+    "    setp.lt.u32 p, lid, 1;\n"
+    "    @p ld.shared.f32 a, [smem + lid*4];\n"
+    "    @p ld.shared.f32 b, [smem + (lid+1)*4];\n"
+    "    @p add.f32 o, a, b;\n"
+    "    @p st.shared.f32 [smem + lid*4], o;\n"
+    "    bar.sync;\n"
+    "    ld.shared.f32 ss, [smem];\n"
+    "    bar.sync;\n"
+    "    div.f32 mean, ss, nf;\n"
+    "    add.f32 mean, mean, 0f358637BD;\n"
+    "    rsqrt.approx.f32 rms, mean;\n"
+    "    mul.f32 o, xv, rms;\n"
+    "    mul.f32 o, o, gv;\n"
+    "    st.global.f32 [py], o;\n"
+    "    ret;\n"
+    "}\n";
+
 struct kernel { const char *name; const char *ptx; };
 
 static int validate_kernel(const struct kernel *k)
@@ -660,6 +717,7 @@ int main(void)
         { "subword",    k_subword },
         { "softmax",    k_softmax_val },
         { "dequant",    k_dequant_val },
+        { "rmsnorm",    k_rmsnorm_val },
     };
     const size_t nk = sizeof(kernels) / sizeof(kernels[0]);
 
