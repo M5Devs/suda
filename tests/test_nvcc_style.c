@@ -133,6 +133,8 @@ int main(void)
     if (bad) failures++;
 
 done:
+    if (dx) sudaMemFree(dx);
+    if (dy) sudaMemFree(dy);
     free(x); free(y); free(ref);
     sudaModuleUnload(mod);
     sudaCtxDestroy(ctx);

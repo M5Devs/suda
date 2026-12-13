@@ -34,6 +34,7 @@ enum {
     OP_TYPE_VOID = 19, OP_TYPE_BOOL = 20, OP_TYPE_INT = 21, OP_TYPE_FLOAT = 22,
     OP_TYPE_VECTOR = 23, OP_TYPE_ARRAY = 28, OP_TYPE_RUNTIME_ARRAY = 29,
     OP_TYPE_STRUCT = 30, OP_TYPE_POINTER = 32, OP_TYPE_FUNCTION = 33,
+    OP_CONSTANT_FALSE = 41,
     OP_CONSTANT = 43,
     OP_CONSTANT_COMPOSITE = 44,
     OP_VARIABLE = 59,
@@ -45,6 +46,11 @@ enum {
     OP_IADD = 128, OP_FADD = 129, OP_ISUB = 130, OP_FSUB = 131,
     OP_IMUL = 132, OP_FMUL = 133,
     OP_SHIFT_RIGHT_LOGICAL = 194, OP_SHIFT_LEFT_LOGICAL = 196,
+    OP_SHIFT_RIGHT_ARITHMETIC = 195,
+    OP_LOGICAL_NOT_EQUAL = 165, OP_LOGICAL_OR = 166, OP_LOGICAL_AND = 167,
+    OP_LOGICAL_NOT = 168,
+    OP_BITWISE_OR = 197, OP_BITWISE_XOR = 198, OP_BITWISE_AND = 199,
+    OP_NOT = 200, OP_ATOMIC_IADD = 234,
     OP_IEQUAL = 170, OP_INOT_EQUAL = 171,
     OP_UGREATER_THAN = 172, OP_SGREATER_THAN = 173,
     OP_UGREATER_THAN_EQUAL = 174, OP_SGREATER_THAN_EQUAL = 175,
@@ -267,7 +273,8 @@ typedef enum {
     OPK_LD_GLOBAL, OPK_ST_GLOBAL, OPK_LD_SHARED, OPK_ST_SHARED,
     OPK_LD_PARAM, OPK_MOV, OPK_SETP, OPK_ADD, OPK_SUB, OPK_MUL, OPK_FMA,
     OPK_IADD, OPK_ISUB, OPK_IMUL, OPK_IMAD, OPK_MUL_WIDE, OPK_CVTA,
-    OPK_BAR, OPK_RET, OPK_BRA, OPK_LABEL
+    OPK_BAR, OPK_RET, OPK_BRA, OPK_LABEL,
+    OPK_BITOP, OPK_PREDOP, OPK_ATOM_ADD
 } ptx_opkind_t;
 
 typedef enum { SK_REG, SK_IMM, SK_SCALAR, SK_TID, SK_CTAID, SK_NTID, SK_NCTAID }
@@ -725,6 +732,23 @@ static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
             in->src_count = 1;
         }
         produced = 1;
+    } else if ((strncmp(mn, "atom.", 5) == 0 || strncmp(mn, "red.", 4) == 0) &&
+               strstr(mn, "add") != NULL) {
+        int is_red = (mn[0] == 'r');
+        in->kind = OPK_ATOM_ADD;
+        in->cmp = (strstr(mn, "shared") != NULL) ? 2 : 1; /* Workgroup | Device */
+        if (!is_red && n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], RT_I32);
+        for (int k = is_red ? 1 : 2; k < n; k++) {
+            if (strcmp(tok[k], "[") == 0) lb = k;
+            else if (strcmp(tok[k], "]") == 0) { rb = k; break; }
+        }
+        if (lb >= 0 && rb > lb)
+            ptx_parse_addr(pg, &in->addr, tok + lb + 1, rb - lb - 1);
+        if (rb >= 0 && rb + 1 < n) {
+            in->src[0] = ptx_resolve_src(pg, tok[rb + 1]);
+            in->src_count = 1;
+        }
+        produced = 1;
     } else if (strncmp(mn, "ld.param.", 9) == 0) {
         in->kind = OPK_LD_PARAM;
         if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], dst_type);
@@ -748,6 +772,44 @@ static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
         if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], RT_PRED);
         if (n >= 4) {
             in->src[0] = ptx_resolve_src(pg, tok[2]);
+            in->src[1] = ptx_resolve_src(pg, tok[3]);
+            in->src_count = 2;
+        }
+        produced = 1;
+    } else if (strstr(mn, ".pred") != NULL &&
+               (strncmp(mn, "or.", 3) == 0 || strncmp(mn, "and.", 4) == 0 ||
+                strncmp(mn, "xor.", 4) == 0 || strncmp(mn, "not.", 4) == 0)) {
+        in->kind = OPK_PREDOP;
+        int isnot = (strncmp(mn, "not.", 4) == 0);
+        if (strncmp(mn, "or.", 3) == 0) in->cmp = OP_LOGICAL_OR;
+        else if (strncmp(mn, "and.", 4) == 0) in->cmp = OP_LOGICAL_AND;
+        else if (strncmp(mn, "xor.", 4) == 0) in->cmp = OP_LOGICAL_NOT_EQUAL;
+        else in->cmp = OP_LOGICAL_NOT;
+        if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], RT_PRED);
+        if (n >= 3) { in->src[0] = ptx_resolve_src(pg, tok[2]); in->src_count = 1; }
+        if (!isnot && n >= 4) {
+            in->src[1] = ptx_resolve_src(pg, tok[3]);
+            in->src_count = 2;
+        }
+        produced = 1;
+    } else if ((strncmp(mn, "and.", 4) == 0 || strncmp(mn, "or.", 3) == 0 ||
+                strncmp(mn, "xor.", 4) == 0 || strncmp(mn, "not.", 4) == 0 ||
+                strncmp(mn, "shl.", 4) == 0 || strncmp(mn, "shr.", 4) == 0) &&
+               strstr(mn, ".pred") == NULL) {
+        in->kind = OPK_BITOP;
+        int isnot = (strncmp(mn, "not.", 4) == 0);
+        in->is64 = (strstr(mn, "b64") != NULL || strstr(mn, "u64") != NULL ||
+                    strstr(mn, "s64") != NULL);
+        if (strncmp(mn, "and.", 4) == 0) in->cmp = OP_BITWISE_AND;
+        else if (strncmp(mn, "or.", 3) == 0) in->cmp = OP_BITWISE_OR;
+        else if (strncmp(mn, "xor.", 4) == 0) in->cmp = OP_BITWISE_XOR;
+        else if (strncmp(mn, "not.", 4) == 0) in->cmp = OP_NOT;
+        else if (strncmp(mn, "shl.", 4) == 0) in->cmp = OP_SHIFT_LEFT_LOGICAL;
+        else in->cmp = (strstr(mn, "s32") != NULL)
+                           ? OP_SHIFT_RIGHT_ARITHMETIC : OP_SHIFT_RIGHT_LOGICAL;
+        if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], in->is64 ? RT_I64 : RT_I32);
+        if (n >= 3) { in->src[0] = ptx_resolve_src(pg, tok[2]); in->src_count = 1; }
+        if (!isnot && n >= 4) {
             in->src[1] = ptx_resolve_src(pg, tok[3]);
             in->src_count = 2;
         }
@@ -1005,7 +1067,7 @@ typedef struct sw {
     uint32_t bound;
 
     uint32_t id_void, id_bool, id_uint, id_u64, id_float, id_uvec3, id_void_fn;
-    uint32_t id_ptr_uniform_float, id_ptr_uniform_uint, id_ptr_wg_float;
+    uint32_t id_ptr_uniform_float, id_ptr_uniform_uint, id_ptr_wg_float, id_ptr_wg_uint;
     uint32_t id_ptr_input_uvec3;
     uint32_t id_var_tid, id_var_ctaid, id_var_nctaid;
     uint32_t id_workgroupsize;
@@ -1088,6 +1150,7 @@ static void sw_emit_constants(sw_t *w)
     } while (0)
 
     UADD(0);
+    UADD(1);
     UADD(2);
     UADD(w->bx);
     UADD(w->by);
@@ -1097,7 +1160,8 @@ static void sw_emit_constants(sw_t *w)
         ptx_instr_t *in = &pg->insts[i];
         if (in->kind == OPK_BAR) need_barrier = 1;
         if (in->kind == OPK_LD_GLOBAL || in->kind == OPK_ST_GLOBAL ||
-            in->kind == OPK_LD_SHARED || in->kind == OPK_ST_SHARED) {
+            in->kind == OPK_LD_SHARED || in->kind == OPK_ST_SHARED ||
+            in->kind == OPK_ATOM_ADD) {
             for (int e = 0; e < in->addr.expr.n; e++)
                 if (in->addr.expr.items[e].kind == EX_LEAF_IMM)
                     UADD(in->addr.expr.items[e].imm);
@@ -1364,6 +1428,19 @@ static uint32_t sw_src_u64(sw_t *w, const ptx_src_t *s)
     return r;
 }
 
+/* Operand as a boolean id (predicate registers). */
+static uint32_t sw_src_bool(sw_t *w, const ptx_src_t *s)
+{
+    if (s->kind == SK_REG) {
+        int ri = ptx_reg_find(w->pg, s->name);
+        if (ri >= 0 && w->pg->regs[ri].id)
+            return w->pg->regs[ri].id;
+    }
+    uint32_t f = sw_id(w);
+    sw_emit2(w, OP_CONSTANT_FALSE, w->id_bool, f);
+    return f;
+}
+
 static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
 {
     switch (in->kind) {
@@ -1373,16 +1450,16 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
         if (b < 0) b = 0;
         uint32_t c0 = sw_const_uint(w, 0);
         uint32_t ptr = sw_id(w);
-        uint32_t o[5] = { w->id_ptr_uniform_float, ptr, w->id_buf_var[b], c0, idx };
+        uint32_t o[5] = { w->id_ptr_uniform_uint, ptr, w->id_buf_var[b], c0, idx };
         sw_emit(w, OP_ACCESS_CHAIN, 5, o);
-        uint32_t fv = sw_id(w);
-        sw_emit3(w, OP_LOAD, w->id_float, fv, ptr);
+        uint32_t uv = sw_id(w);
+        sw_emit3(w, OP_LOAD, w->id_uint, uv, ptr);
         if (in->elem_is_float) {
-            sw_set_dst(w, in->dst_reg, fv);
+            uint32_t f = sw_id(w);
+            sw_emit3(w, OP_BITCAST, w->id_float, f, uv);
+            sw_set_dst(w, in->dst_reg, f);
         } else {
-            uint32_t u = sw_id(w);
-            sw_emit3(w, OP_BITCAST, w->id_uint, u, fv);
-            sw_set_dst(w, in->dst_reg, u);
+            sw_set_dst(w, in->dst_reg, uv);
         }
         break;
     }
@@ -1392,15 +1469,15 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
         if (b < 0) b = 0;
         uint32_t c0 = sw_const_uint(w, 0);
         uint32_t ptr = sw_id(w);
-        uint32_t o[5] = { w->id_ptr_uniform_float, ptr, w->id_buf_var[b], c0, idx };
+        uint32_t o[5] = { w->id_ptr_uniform_uint, ptr, w->id_buf_var[b], c0, idx };
         sw_emit(w, OP_ACCESS_CHAIN, 5, o);
         uint32_t val;
         if (in->elem_is_float) {
-            val = sw_src_float(w, &in->src[0]);
-        } else {
-            uint32_t u = sw_src_uint(w, &in->src[0]);
+            uint32_t f = sw_src_float(w, &in->src[0]);
             val = sw_id(w);
-            sw_emit3(w, OP_BITCAST, w->id_float, val, u);
+            sw_emit3(w, OP_BITCAST, w->id_uint, val, f);
+        } else {
+            val = sw_src_uint(w, &in->src[0]);
         }
         sw_emit2(w, OP_STORE, ptr, val);
         break;
@@ -1415,16 +1492,16 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
             break;
         }
         uint32_t ptr = sw_id(w);
-        uint32_t o[4] = { w->id_ptr_wg_float, ptr, w->id_sh_var[sh], idx };
+        uint32_t o[4] = { w->id_ptr_wg_uint, ptr, w->id_sh_var[sh], idx };
         sw_emit(w, OP_ACCESS_CHAIN, 4, o);
-        uint32_t fv = sw_id(w);
-        sw_emit3(w, OP_LOAD, w->id_float, fv, ptr);
+        uint32_t uv = sw_id(w);
+        sw_emit3(w, OP_LOAD, w->id_uint, uv, ptr);
         if (in->elem_is_float) {
-            sw_set_dst(w, in->dst_reg, fv);
+            uint32_t f = sw_id(w);
+            sw_emit3(w, OP_BITCAST, w->id_float, f, uv);
+            sw_set_dst(w, in->dst_reg, f);
         } else {
-            uint32_t u = sw_id(w);
-            sw_emit3(w, OP_BITCAST, w->id_uint, u, fv);
-            sw_set_dst(w, in->dst_reg, u);
+            sw_set_dst(w, in->dst_reg, uv);
         }
         break;
     }
@@ -1433,15 +1510,15 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
         uint32_t idx = sw_addr_index(w, &in->addr, &b, &sh);
         if (sh < 0) break;
         uint32_t ptr = sw_id(w);
-        uint32_t o[4] = { w->id_ptr_wg_float, ptr, w->id_sh_var[sh], idx };
+        uint32_t o[4] = { w->id_ptr_wg_uint, ptr, w->id_sh_var[sh], idx };
         sw_emit(w, OP_ACCESS_CHAIN, 4, o);
         uint32_t val;
         if (in->elem_is_float) {
-            val = sw_src_float(w, &in->src[0]);
-        } else {
-            uint32_t u = sw_src_uint(w, &in->src[0]);
+            uint32_t f = sw_src_float(w, &in->src[0]);
             val = sw_id(w);
-            sw_emit3(w, OP_BITCAST, w->id_float, val, u);
+            sw_emit3(w, OP_BITCAST, w->id_uint, val, f);
+        } else {
+            val = sw_src_uint(w, &in->src[0]);
         }
         sw_emit2(w, OP_STORE, ptr, val);
         break;
@@ -1482,6 +1559,21 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
     case OPK_MOV: {
         int is_float = (in->dst_reg >= 0 &&
                         w->pg->regs[in->dst_reg].type == RT_F32);
+        /* A 64-bit pointer register copied from another pointer must inherit
+         * its buffer provenance (nvcc does `mov.u64 %rd, %rd_cvta`). */
+        if (!is_float && in->dst_reg >= 0 &&
+            w->pg->regs[in->dst_reg].type == RT_I64 &&
+            in->src_count > 0 && in->src[0].kind == SK_REG) {
+            int ri = ptx_reg_find(w->pg, in->src[0].name);
+            if (ri >= 0 && w->pg->regs[ri].prov_binding != -2) {
+                ptx_reg_t *d = &w->pg->regs[in->dst_reg];
+                d->prov_binding = w->pg->regs[ri].prov_binding;
+                d->prov_shared = w->pg->regs[ri].prov_shared;
+                d->prov_off = w->pg->regs[ri].prov_off;
+                d->id = w->pg->regs[ri].id;
+                break;
+            }
+        }
         uint32_t v = is_float ? sw_src_float(w, &in->src[0])
                               : sw_src_uint(w, &in->src[0]);
         sw_set_dst(w, in->dst_reg, v);
@@ -1500,6 +1592,33 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
         uint16_t op = (in->cmp < 0) ? OP_IEQUAL : (uint16_t)in->cmp;
         sw_emit4(w, op, w->id_bool, res, a, b);
         sw_set_dst(w, in->dst_reg, res);
+        break;
+    }
+    case OPK_BITOP: {
+        uint32_t rt = in->is64 ? w->id_u64 : w->id_uint;
+        uint32_t a = in->is64 ? sw_src_u64(w, &in->src[0])
+                              : sw_src_uint(w, &in->src[0]);
+        uint32_t r = sw_id(w);
+        if (in->cmp == OP_NOT) {
+            sw_emit3(w, OP_NOT, rt, r, a);
+        } else {
+            uint32_t b = in->is64 ? sw_src_u64(w, &in->src[1])
+                                  : sw_src_uint(w, &in->src[1]);
+            sw_emit4(w, (uint16_t)in->cmp, rt, r, a, b);
+        }
+        sw_set_dst(w, in->dst_reg, r);
+        break;
+    }
+    case OPK_PREDOP: {
+        uint32_t a = sw_src_bool(w, &in->src[0]);
+        uint32_t r = sw_id(w);
+        if (in->cmp == OP_LOGICAL_NOT) {
+            sw_emit3(w, OP_LOGICAL_NOT, w->id_bool, r, a);
+        } else {
+            uint32_t b = sw_src_bool(w, &in->src[1]);
+            sw_emit4(w, (uint16_t)in->cmp, w->id_bool, r, a, b);
+        }
+        sw_set_dst(w, in->dst_reg, r);
         break;
     }
     case OPK_ADD:
@@ -1643,6 +1762,29 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
         }
         break;
     }
+    case OPK_ATOM_ADD: {
+        int b = -1, sh = -1;
+        uint32_t idx = sw_addr_index(w, &in->addr, &b, &sh);
+        uint32_t ptr = sw_id(w);
+        if (in->cmp == 2) {
+            if (sh < 0) { sw_set_dst(w, in->dst_reg, sw_const_uint(w, 0)); break; }
+            uint32_t o[4] = { w->id_ptr_wg_uint, ptr, w->id_sh_var[sh], idx };
+            sw_emit(w, OP_ACCESS_CHAIN, 4, o);
+        } else {
+            if (b < 0) b = 0;
+            uint32_t c0 = sw_const_uint(w, 0);
+            uint32_t o[5] = { w->id_ptr_uniform_uint, ptr, w->id_buf_var[b], c0, idx };
+            sw_emit(w, OP_ACCESS_CHAIN, 5, o);
+        }
+        uint32_t scope = sw_const_uint(w, (uint32_t)in->cmp);
+        uint32_t sem = sw_const_uint(w, 0);
+        uint32_t val = sw_src_uint(w, &in->src[0]);
+        uint32_t res = sw_id(w);
+        uint32_t o[6] = { w->id_uint, res, ptr, scope, sem, val };
+        sw_emit(w, OP_ATOMIC_IADD, 6, o);
+        sw_set_dst(w, in->dst_reg, res);
+        break;
+    }
     case OPK_BAR: {
         uint32_t s = sw_const_uint(w, 2);
         uint32_t sem = sw_const_uint(w, BARRIER_SEMANTICS);
@@ -1695,6 +1837,92 @@ static uint32_t sw_reg_type_id(sw_t *w, int type)
 static void sw_emit_seq(sw_t *w, int from, int to);
 static int  sw_emit_loop(sw_t *w, int hdr, int back, int to);
 
+/* Structured selection.  `has_else` selects between if-else
+ * (`@p bra L_else; <then> bra L_end; L_else: <else> L_end:`) and if-then
+ * (`@p bra L_end; <then> L_end:`).  Emits OpSelectionMerge +
+ * OpBranchConditional and OpPhi for every register written in an arm so
+ * values merged across the branch remain dominance-correct. */
+static void sw_emit_selection(sw_t *w, int cond_reg, int invert,
+                              int t0, int t1, int e0, int e1, int has_else)
+{
+    ptx_program_t *pg = w->pg;
+    int cand[MAX_REGS], ncand = 0;
+    for (int i = t0; i < t1; i++) {
+        int r = pg->insts[i].dst_reg;
+        if (r < 0) continue;
+        int dup = 0;
+        for (int k = 0; k < ncand; k++) if (cand[k] == r) { dup = 1; break; }
+        if (!dup) cand[ncand++] = r;
+    }
+    if (has_else)
+        for (int i = e0; i < e1; i++) {
+            int r = pg->insts[i].dst_reg;
+            if (r < 0) continue;
+            int dup = 0;
+            for (int k = 0; k < ncand; k++) if (cand[k] == r) { dup = 1; break; }
+            if (!dup) cand[ncand++] = r;
+        }
+    uint32_t pre[MAX_REGS], tval[MAX_REGS], eval[MAX_REGS];
+    for (int k = 0; k < ncand; k++) pre[k] = pg->regs[cand[k]].id;
+
+    uint32_t pre_block = w->cur_block;
+    uint32_t p = pg->regs[cond_reg].id;
+    uint32_t then_b = sw_id(w), else_b = sw_id(w), merge = sw_id(w);
+    sw_emit2(w, OP_SELECTION_MERGE, merge, 0);
+    if (!has_else) {
+        if (invert) sw_emit3(w, OP_BRANCH_CONDITIONAL, p, then_b, merge);
+        else        sw_emit3(w, OP_BRANCH_CONDITIONAL, p, merge, then_b);
+    } else {
+        if (invert) sw_emit3(w, OP_BRANCH_CONDITIONAL, p, then_b, else_b);
+        else        sw_emit3(w, OP_BRANCH_CONDITIONAL, p, else_b, then_b);
+    }
+
+    sw_emit(w, OP_LABEL, 1, &then_b);
+    w->cur_block = then_b;
+    sw_emit_seq(w, t0, t1);
+    for (int k = 0; k < ncand; k++) tval[k] = pg->regs[cand[k]].id;
+    int term_then = w->terminated;
+    uint32_t then_end = w->cur_block;
+    if (!term_then) sw_emit(w, OP_BRANCH, 1, &merge);
+
+    int term_else = 0;
+    uint32_t else_end = pre_block;
+    if (has_else) {
+        /* Then-arm values must not leak into the else arm. */
+        for (int k = 0; k < ncand; k++) pg->regs[cand[k]].id = pre[k];
+        w->terminated = 0;
+        sw_emit(w, OP_LABEL, 1, &else_b);
+        w->cur_block = else_b;
+        sw_emit_seq(w, e0, e1);
+        for (int k = 0; k < ncand; k++) eval[k] = pg->regs[cand[k]].id;
+        term_else = w->terminated;
+        else_end = w->cur_block;
+        if (!term_else) sw_emit(w, OP_BRANCH, 1, &merge);
+    }
+
+    sw_emit(w, OP_LABEL, 1, &merge);
+    w->cur_block = merge;
+    w->terminated = (term_then && term_else);
+    if (term_then || (has_else && term_else)) {
+        for (int k = 0; k < ncand; k++) pg->regs[cand[k]].id = pre[k];
+        return;
+    }
+
+    for (int k = 0; k < ncand; k++) {
+        int r = cand[k];
+        uint32_t tv = tval[k] ? tval[k] : pre[k];
+        uint32_t ev = has_else ? (eval[k] ? eval[k] : pre[k]) : pre[k];
+        uint32_t ep = has_else ? else_end : pre_block;
+        if (!tv || !ev)
+            continue;
+        uint32_t phi = sw_id(w);
+        uint32_t o[6] = { sw_reg_type_id(w, pg->regs[r].type), phi,
+                          tv, then_end, ev, ep };
+        sw_emit(w, OP_PHI, 6, o);
+        pg->regs[r].id = phi;
+    }
+}
+
 static int sw_find_back_edge(ptx_program_t *pg, int hdr, int to)
 {
     for (int i = hdr + 1; i < to; i++)
@@ -1703,9 +1931,18 @@ static int sw_find_back_edge(ptx_program_t *pg, int hdr, int to)
     return -1;
 }
 
-/* Emit a natural loop: header `hdr`, back edge at `back`, exit branch (if any)
- * inside the header region.  Loop-carried registers get an OpPhi at the header
- * and are patched with the value produced by the body. */
+/* Emit a natural loop: header `hdr`, back edge at `back`.  Handles both
+ * top-test (`@!p bra exit` before the body) and bottom-test (`@p bra hdr`
+ * back edge) shapes.  Loop-carried registers get an OpPhi at the header;
+ * 64-bit pointer registers additionally carry their provenance byte-offset
+ * through a parallel uint OpPhi so nvcc's `add.s64 %rd, %rd, 4` stepping is
+ * preserved across iterations. */
+typedef struct {
+    int      r, has_id, has_off;
+    uint32_t id_phi, off_phi;
+    int      id_v, id_p, off_v, off_p;
+} sw_carry_t;
+
 static int sw_emit_loop(sw_t *w, int hdr, int back, int to)
 {
     (void)to;
@@ -1719,10 +1956,11 @@ static int sw_emit_loop(sw_t *w, int hdr, int back, int to)
             break;
         }
     }
-    int hdr_end = (exit_bra >= 0) ? exit_bra : back;
+    ptx_instr_t *back_in = &pg->insts[back];
+    int back_cond = (exit_bra < 0 && back_in->kind == OPK_BRA &&
+                     back_in->pred_reg >= 0);
+    int hdr_end = (exit_bra >= 0) ? exit_bra : (back_cond ? hdr : back);
 
-    /* Loop-carried registers: written in the body and read anywhere in the
-     * loop (including address expressions), with a defined pre-loop value. */
     int written[MAX_REGS] = {0}, readset[MAX_REGS] = {0};
     for (int i = hdr_end + 1; i < back; i++)
         if (pg->insts[i].dst_reg >= 0)
@@ -1734,6 +1972,8 @@ static int sw_emit_loop(sw_t *w, int hdr, int back, int to)
                 int ri = ptx_reg_find(pg, in->src[s].name);
                 if (ri >= 0) readset[ri] = 1;
             }
+        if (in->addr.base_kind == AB_REG)
+            readset[in->addr.base_index] = 1;
         for (int e = 0; e < in->addr.expr.n; e++)
             if (in->addr.expr.items[e].kind == EX_LEAF_REG)
                 readset[in->addr.expr.items[e].reg] = 1;
@@ -1746,24 +1986,37 @@ static int sw_emit_loop(sw_t *w, int hdr, int back, int to)
     sw_emit(w, OP_LABEL, 1, &h_b);
     w->cur_block = h_b;
 
-    int carried[MAX_REGS], ncarried = 0;
-    int patch_val[MAX_REGS], patch_par[MAX_REGS];
-    uint32_t phi_id[MAX_REGS];
+    sw_carry_t car[MAX_REGS];
+    int ncar = 0;
 
     for (int r = 0; r < pg->reg_count; r++) {
-        if (!written[r] || !readset[r] || pg->regs[r].id == 0)
+        int has_id = (pg->regs[r].id != 0);
+        int has_off = (pg->regs[r].prov_binding != -2);
+        if (!written[r] || !readset[r] || (!has_id && !has_off))
             continue;
-        uint32_t init = pg->regs[r].id;
-        uint32_t phi = sw_id(w);
-        uint32_t o[6] = { sw_reg_type_id(w, pg->regs[r].type), phi,
-                          init, pre, 0, 0 };
-        sw_emit(w, OP_PHI, 6, o);
-        carried[ncarried] = r;
-        phi_id[ncarried] = phi;
-        patch_val[ncarried] = (int)w->bin.count - 2;
-        patch_par[ncarried] = (int)w->bin.count - 1;
-        ncarried++;
-        pg->regs[r].id = phi;
+        sw_carry_t c;
+        memset(&c, 0, sizeof(c));
+        c.r = r;
+        if (has_id) {
+            uint32_t phi = sw_id(w);
+            uint32_t o[6] = { sw_reg_type_id(w, pg->regs[r].type), phi,
+                              pg->regs[r].id, pre, 0, 0 };
+            sw_emit(w, OP_PHI, 6, o);
+            c.has_id = 1; c.id_phi = phi;
+            c.id_v = (int)w->bin.count - 2; c.id_p = (int)w->bin.count - 1;
+            pg->regs[r].id = phi;
+        }
+        if (has_off) {
+            uint32_t init = pg->regs[r].prov_off ? pg->regs[r].prov_off
+                                                 : sw_const_uint(w, 0);
+            uint32_t phi = sw_id(w);
+            uint32_t o[6] = { w->id_uint, phi, init, pre, 0, 0 };
+            sw_emit(w, OP_PHI, 6, o);
+            c.has_off = 1; c.off_phi = phi;
+            c.off_v = (int)w->bin.count - 2; c.off_p = (int)w->bin.count - 1;
+            pg->regs[r].prov_off = phi;
+        }
+        car[ncar++] = c;
     }
 
     for (int i = hdr + 1; i < hdr_end; i++) {
@@ -1792,16 +2045,37 @@ static int sw_emit_loop(sw_t *w, int hdr, int back, int to)
         sw_emit(w, OP_BRANCH, 1, &c_b);
 
     sw_emit(w, OP_LABEL, 1, &c_b);
-    sw_emit(w, OP_BRANCH, 1, &h_b);
+    w->cur_block = c_b;
+    if (back_cond) {
+        uint32_t cond = pg->regs[back_in->pred_reg].id;
+        if (back_in->pred_invert)
+            sw_emit3(w, OP_BRANCH_CONDITIONAL, cond, x_b, h_b);
+        else
+            sw_emit3(w, OP_BRANCH_CONDITIONAL, cond, h_b, x_b);
+    } else {
+        sw_emit(w, OP_BRANCH, 1, &h_b);
+    }
 
     sw_emit(w, OP_LABEL, 1, &x_b);
     w->cur_block = x_b;
 
-    for (int k = 0; k < ncarried; k++) {
-        int r = carried[k];
-        w->bin.words[patch_val[k]] = pg->regs[r].id;
-        w->bin.words[patch_par[k]] = c_b;
-        pg->regs[r].id = phi_id[k];
+    for (int k = 0; k < ncar; k++) {
+        int r = car[k].r;
+        if (car[k].has_id) {
+            uint32_t body = pg->regs[r].id;
+            w->bin.words[car[k].id_v] = body;
+            w->bin.words[car[k].id_p] = c_b;
+            /* Bottom-tested loops exit after the body, so the body's final
+             * value is the post-loop value; top-tested loops exit at the
+             * header, where the phi holds the value. */
+            pg->regs[r].id = back_cond ? body : car[k].id_phi;
+        }
+        if (car[k].has_off) {
+            uint32_t body = pg->regs[r].prov_off;
+            w->bin.words[car[k].off_v] = body;
+            w->bin.words[car[k].off_p] = c_b;
+            pg->regs[r].prov_off = back_cond ? body : car[k].off_phi;
+        }
     }
 
     return (exit_label >= 0) ? exit_label + 1 : back + 1;
@@ -1845,24 +2119,32 @@ static void sw_emit_seq(sw_t *w, int from, int to)
         if (in->kind == OPK_BRA) {
             if (in->pred_reg >= 0 && in->label > i &&
                 sw_find_back_edge(pg, in->label, to) < 0) {
-                /* nvcc early-exit: `@p bra L` skips a region.  Lower it as
-                 * `if (p) goto L; else { body }` with a selection merge. */
-                int end = in->label;
-                uint32_t p = pg->regs[in->pred_reg].id;
-                uint32_t m = sw_id(w), bb = sw_id(w);
-                sw_emit2(w, OP_SELECTION_MERGE, m, 0);
-                if (in->pred_invert)
-                    sw_emit3(w, OP_BRANCH_CONDITIONAL, p, bb, m);
-                else
-                    sw_emit3(w, OP_BRANCH_CONDITIONAL, p, m, bb);
-                sw_emit(w, OP_LABEL, 1, &bb);
-                w->cur_block = bb;
-                sw_emit_seq(w, i + 1, end);
-                if (!w->terminated)
-                    sw_emit(w, OP_BRANCH, 1, &m);
-                sw_emit(w, OP_LABEL, 1, &m);
-                w->cur_block = m;
-                i = end + 1;
+                int L1 = in->label;
+                /* If the then-arm ends with `bra L2` past L1, this is an
+                 * if-else; otherwise it is a plain if-then early-exit. */
+                int j = -1, L2 = -1;
+                for (int k = i + 1; k < L1; k++) {
+                    if (pg->insts[k].kind == OPK_BRA &&
+                        pg->insts[k].pred_reg < 0 &&
+                        pg->insts[k].label > L1) {
+                        j = k; L2 = pg->insts[k].label; break;
+                    }
+                }
+                if (j >= 0) {
+                    int e1 = L2;
+                    if (e1 - 1 > L1 && pg->insts[e1 - 1].kind == OPK_BRA &&
+                        pg->insts[e1 - 1].pred_reg < 0 &&
+                        pg->insts[e1 - 1].label == L2)
+                        e1--;
+                    sw_emit_selection(w, in->pred_reg, in->pred_invert,
+                                      i + 1, j, L1 + 1, e1, 1);
+                    i = L2 + 1;
+                    continue;
+                }
+                /* nvcc early-exit: `@p bra L` skips a region. */
+                sw_emit_selection(w, in->pred_reg, in->pred_invert,
+                                  i + 1, L1, 0, 0, 0);
+                i = L1 + 1;
                 continue;
             }
             i++;
@@ -1917,6 +2199,7 @@ static suda_result_t sw_compile(ptx_program_t *pg, unsigned bx, unsigned by,
     w.id_ptr_uniform_float = sw_id(&w);
     w.id_ptr_uniform_uint = sw_id(&w);
     w.id_ptr_wg_float = sw_id(&w);
+    w.id_ptr_wg_uint = sw_id(&w);
     w.id_ptr_input_uvec3 = sw_id(&w);
     w.id_var_tid = sw_id(&w);
     w.id_var_ctaid = sw_id(&w);
@@ -2028,6 +2311,8 @@ static suda_result_t sw_compile(ptx_program_t *pg, unsigned bx, unsigned by,
     sw_emit(&w, OP_TYPE_POINTER, 3,
             (uint32_t[]){ w.id_ptr_wg_float, SC_WORKGROUP, w.id_float });
     sw_emit(&w, OP_TYPE_POINTER, 3,
+            (uint32_t[]){ w.id_ptr_wg_uint, SC_WORKGROUP, w.id_uint });
+    sw_emit(&w, OP_TYPE_POINTER, 3,
             (uint32_t[]){ w.id_ptr_input_uvec3, SC_INPUT, w.id_uvec3 });
 
     /* ---- Constants (all needed, emitted before use) ---- */
@@ -2043,7 +2328,7 @@ static suda_result_t sw_compile(ptx_program_t *pg, unsigned bx, unsigned by,
 
     /* ---- Remaining types ---- */
     for (int b = 0; b < pg->sig.buffer_count; b++) {
-        sw_emit2(&w, OP_TYPE_RUNTIME_ARRAY, w.id_buf_rarr[b], w.id_float);
+        sw_emit2(&w, OP_TYPE_RUNTIME_ARRAY, w.id_buf_rarr[b], w.id_uint);
         sw_emit2(&w, OP_TYPE_STRUCT, w.id_buf_struct[b], w.id_buf_rarr[b]);
         sw_emit3(&w, OP_TYPE_POINTER, w.id_buf_ptr[b], SC_STORAGE_BUFFER, w.id_buf_struct[b]);
     }
@@ -2054,7 +2339,7 @@ static suda_result_t sw_compile(ptx_program_t *pg, unsigned bx, unsigned by,
     }
     for (int s = 0; s < pg->shared_count; s++) {
         uint32_t cnt = sw_const_uint(&w, pg->shared[s].count);
-        sw_emit3(&w, OP_TYPE_ARRAY, w.id_sh_arr[s], w.id_float, cnt);
+        sw_emit3(&w, OP_TYPE_ARRAY, w.id_sh_arr[s], w.id_uint, cnt);
         sw_emit3(&w, OP_TYPE_POINTER, w.id_sh_ptr[s], SC_WORKGROUP, w.id_sh_arr[s]);
     }
 
