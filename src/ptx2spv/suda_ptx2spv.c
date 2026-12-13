@@ -28,6 +28,7 @@
  * ========================================================================= */
 
 enum {
+    OP_EXT_INST_IMPORT = 11, OP_EXT_INST = 12, OP_FDIV = 136,
     OP_CAPABILITY = 17, OP_MEMORY_MODEL = 14, OP_ENTRY_POINT = 15,
     OP_EXECUTION_MODE = 16,
     OP_DECORATE = 71, OP_MEMBER_DECORATE = 72,
@@ -274,8 +275,11 @@ typedef enum {
     OPK_LD_PARAM, OPK_MOV, OPK_SETP, OPK_ADD, OPK_SUB, OPK_MUL, OPK_FMA,
     OPK_IADD, OPK_ISUB, OPK_IMUL, OPK_IMAD, OPK_MUL_WIDE, OPK_CVTA,
     OPK_BAR, OPK_RET, OPK_BRA, OPK_LABEL,
-    OPK_BITOP, OPK_PREDOP, OPK_ATOM_ADD
+    OPK_BITOP, OPK_PREDOP, OPK_ATOM_ADD, OPK_UNARY_F, OPK_BINARY_F, OPK_FDIV
 } ptx_opkind_t;
+
+/* Sub-word load kind stored in ptx_instr.cmp (0 = full 32-bit word). */
+enum { SW_NONE = 0, SW_U8 = 1, SW_S8 = 2, SW_U16 = 3, SW_S16 = 4 };
 
 typedef enum { SK_REG, SK_IMM, SK_SCALAR, SK_TID, SK_CTAID, SK_NTID, SK_NCTAID }
     src_kind_t;
@@ -688,6 +692,10 @@ static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
         produced = 1;
     } else if (strncmp(mn, "ld.global.", 10) == 0) {
         in->kind = OPK_LD_GLOBAL;
+        if (strstr(mn, ".u8"))       in->cmp = SW_U8;
+        else if (strstr(mn, ".s8"))  in->cmp = SW_S8;
+        else if (strstr(mn, ".u16")) in->cmp = SW_U16;
+        else if (strstr(mn, ".s16")) in->cmp = SW_S16;
         if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], dst_type);
         for (int k = 2; k < n; k++) {
             if (strcmp(tok[k], "[") == 0) lb = k;
@@ -711,6 +719,10 @@ static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
         produced = 1;
     } else if (strncmp(mn, "ld.shared.", 10) == 0) {
         in->kind = OPK_LD_SHARED;
+        if (strstr(mn, ".u8"))       in->cmp = SW_U8;
+        else if (strstr(mn, ".s8"))  in->cmp = SW_S8;
+        else if (strstr(mn, ".u16")) in->cmp = SW_U16;
+        else if (strstr(mn, ".s16")) in->cmp = SW_S16;
         if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], dst_type);
         for (int k = 2; k < n; k++) {
             if (strcmp(tok[k], "[") == 0) lb = k;
@@ -813,6 +825,31 @@ static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
             in->src[1] = ptx_resolve_src(pg, tok[3]);
             in->src_count = 2;
         }
+        produced = 1;
+    } else if (strncmp(mn, "ex2.", 4) == 0 || strncmp(mn, "lg2.", 4) == 0 ||
+               strncmp(mn, "rsqrt.", 6) == 0 || strncmp(mn, "sqrt.", 5) == 0 ||
+               strncmp(mn, "abs.f32", 7) == 0) {
+        in->kind = OPK_UNARY_F;
+        if (strncmp(mn, "ex2.", 4) == 0) in->cmp = 29;        /* Exp2 */
+        else if (strncmp(mn, "lg2.", 4) == 0) in->cmp = 30;   /* Log2 */
+        else if (strncmp(mn, "rsqrt.", 6) == 0) in->cmp = 32; /* InverseSqrt */
+        else if (strncmp(mn, "sqrt.", 5) == 0) in->cmp = 31;  /* Sqrt */
+        else in->cmp = 4;                                     /* FAbs */
+        if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], RT_F32);
+        if (n >= 3) { in->src[0] = ptx_resolve_src(pg, tok[2]); in->src_count = 1; }
+        produced = 1;
+    } else if (strncmp(mn, "max.f32", 7) == 0 || strncmp(mn, "min.f32", 7) == 0) {
+        in->kind = OPK_BINARY_F;
+        in->cmp = (mn[1] == 'a') ? 40 : 37;  /* FMax / FMin */
+        if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], RT_F32);
+        if (n >= 3) { in->src[0] = ptx_resolve_src(pg, tok[2]); in->src_count = 1; }
+        if (n >= 4) { in->src[1] = ptx_resolve_src(pg, tok[3]); in->src_count = 2; }
+        produced = 1;
+    } else if (strncmp(mn, "div.", 4) == 0 && strstr(mn, ".f32") != NULL) {
+        in->kind = OPK_FDIV;
+        if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], RT_F32);
+        if (n >= 3) { in->src[0] = ptx_resolve_src(pg, tok[2]); in->src_count = 1; }
+        if (n >= 4) { in->src[1] = ptx_resolve_src(pg, tok[3]); in->src_count = 2; }
         produced = 1;
     } else if ((strncmp(mn, "add.", 4) == 0 || strncmp(mn, "sub.", 4) == 0 ||
                 strncmp(mn, "mul.", 4) == 0) && strstr(mn, "f32") != NULL) {
@@ -1069,6 +1106,7 @@ typedef struct sw {
     uint32_t id_void, id_bool, id_uint, id_u64, id_float, id_uvec3, id_void_fn;
     uint32_t id_ptr_uniform_float, id_ptr_uniform_uint, id_ptr_wg_float, id_ptr_wg_uint;
     uint32_t id_ptr_input_uvec3;
+    uint32_t id_glsl;                  /* GLSL.std.450 ExtInst set id */
     uint32_t id_var_tid, id_var_ctaid, id_var_nctaid;
     uint32_t id_workgroupsize;
     unsigned bx, by, bz;
@@ -1156,9 +1194,13 @@ static void sw_emit_constants(sw_t *w)
     UADD(w->by);
     UADD(w->bz);
     int need_barrier = 0;
+    int need_subword = 0;
     for (int i = 0; i < pg->inst_count; i++) {
         ptx_instr_t *in = &pg->insts[i];
         if (in->kind == OPK_BAR) need_barrier = 1;
+        if ((in->kind == OPK_LD_GLOBAL || in->kind == OPK_LD_SHARED) &&
+            in->cmp != SW_NONE)
+            need_subword = 1;
         if (in->kind == OPK_LD_GLOBAL || in->kind == OPK_ST_GLOBAL ||
             in->kind == OPK_LD_SHARED || in->kind == OPK_ST_SHARED ||
             in->kind == OPK_ATOM_ADD) {
@@ -1175,6 +1217,7 @@ static void sw_emit_constants(sw_t *w)
         }
     }
     if (need_barrier) { UADD(2); UADD(BARRIER_SEMANTICS); }
+    if (need_subword) { UADD(3); UADD(0xFF); UADD(0xFFFF); UADD(16); UADD(24); }
     for (int s = 0; s < pg->shared_count; s++)
         UADD(pg->shared[s].count);
 
@@ -1295,11 +1338,9 @@ static uint32_t sw_eval_expr(sw_t *w, const ptx_expr_t *ex)
     return sp > 0 ? st[0] : sw_const_uint(w, 0);
 }
 
-/* Resolve an address to a word index (byte offset >> 2) and its buffer/shared
- * base.  *binding_out is a storage-buffer binding or -1; *shared_out is a
- * workgroup variable index or -1. */
-static uint32_t sw_addr_index(sw_t *w, const ptx_addr_t *addr,
-                              int *binding_out, int *shared_out)
+/* Compute the byte offset of an address (as an id), plus its binding/base. */
+static uint32_t sw_addr_byteoff(sw_t *w, const ptx_addr_t *addr,
+                                int *binding_out, int *shared_out)
 {
     uint32_t byteoff = 0;
     *binding_out = -1;
@@ -1339,7 +1380,15 @@ static uint32_t sw_addr_index(sw_t *w, const ptx_addr_t *addr,
         byteoff = ex;
     }
 
-    if (byteoff == 0)
+    return byteoff ? byteoff : sw_const_uint(w, 0);
+}
+
+/* Word index (byte offset >> 2) for a 32-bit-element SSBO/workgroup array. */
+static uint32_t sw_addr_index(sw_t *w, const ptx_addr_t *addr,
+                              int *binding_out, int *shared_out)
+{
+    uint32_t byteoff = sw_addr_byteoff(w, addr, binding_out, shared_out);
+    if (byteoff == sw_const_uint(w, 0))
         return sw_const_uint(w, 0);
     uint32_t c2 = sw_const_uint(w, 2);
     uint32_t idx = sw_id(w);
@@ -1441,11 +1490,52 @@ static uint32_t sw_src_bool(sw_t *w, const ptx_src_t *s)
     return f;
 }
 
+/* Extract a u8/s8/u16/s16 from a loaded 32-bit word given its byte offset. */
+static uint32_t sw_subword_from_word(sw_t *w, uint32_t word, uint32_t byteoff,
+                                     int kind)
+{
+    uint32_t c3 = sw_const_uint(w, 3);
+    uint32_t bmod = sw_id(w);
+    sw_emit4(w, OP_BITWISE_AND, w->id_uint, bmod, byteoff, c3);
+    uint32_t shift = sw_id(w);
+    sw_emit4(w, OP_SHIFT_LEFT_LOGICAL, w->id_uint, shift, bmod, c3);
+    uint32_t shifted = sw_id(w);
+    sw_emit4(w, OP_SHIFT_RIGHT_LOGICAL, w->id_uint, shifted, word, shift);
+    if (kind == SW_U8 || kind == SW_U16) {
+        uint32_t res = sw_id(w);
+        sw_emit4(w, OP_BITWISE_AND, w->id_uint, res, shifted,
+                 sw_const_uint(w, kind == SW_U8 ? 0xFFu : 0xFFFFu));
+        return res;
+    }
+    uint32_t bits = sw_const_uint(w, kind == SW_S8 ? 24u : 16u);
+    uint32_t l = sw_id(w);
+    sw_emit4(w, OP_SHIFT_LEFT_LOGICAL, w->id_uint, l, shifted, bits);
+    uint32_t res = sw_id(w);
+    sw_emit4(w, OP_SHIFT_RIGHT_ARITHMETIC, w->id_uint, res, l, bits);
+    return res;
+}
+
 static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
 {
     switch (in->kind) {
     case OPK_LD_GLOBAL: {
         int b = -1, sh = -1;
+        if (in->cmp != SW_NONE) {
+            uint32_t byteoff = sw_addr_byteoff(w, &in->addr, &b, &sh);
+            if (b < 0) b = 0;
+            uint32_t c0 = sw_const_uint(w, 0);
+            uint32_t c2 = sw_const_uint(w, 2);
+            uint32_t widx = sw_id(w);
+            sw_emit4(w, OP_SHIFT_RIGHT_LOGICAL, w->id_uint, widx, byteoff, c2);
+            uint32_t ptr = sw_id(w);
+            uint32_t o[5] = { w->id_ptr_uniform_uint, ptr, w->id_buf_var[b], c0, widx };
+            sw_emit(w, OP_ACCESS_CHAIN, 5, o);
+            uint32_t word = sw_id(w);
+            sw_emit3(w, OP_LOAD, w->id_uint, word, ptr);
+            sw_set_dst(w, in->dst_reg,
+                       sw_subword_from_word(w, word, byteoff, in->cmp));
+            break;
+        }
         uint32_t idx = sw_addr_index(w, &in->addr, &b, &sh);
         if (b < 0) b = 0;
         uint32_t c0 = sw_const_uint(w, 0);
@@ -1484,6 +1574,24 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
     }
     case OPK_LD_SHARED: {
         int b = -1, sh = -1;
+        if (in->cmp != SW_NONE) {
+            uint32_t byteoff = sw_addr_byteoff(w, &in->addr, &b, &sh);
+            if (sh < 0) {
+                sw_set_dst(w, in->dst_reg, sw_const_uint(w, 0));
+                break;
+            }
+            uint32_t c2 = sw_const_uint(w, 2);
+            uint32_t widx = sw_id(w);
+            sw_emit4(w, OP_SHIFT_RIGHT_LOGICAL, w->id_uint, widx, byteoff, c2);
+            uint32_t ptr = sw_id(w);
+            uint32_t o[4] = { w->id_ptr_wg_uint, ptr, w->id_sh_var[sh], widx };
+            sw_emit(w, OP_ACCESS_CHAIN, 4, o);
+            uint32_t word = sw_id(w);
+            sw_emit3(w, OP_LOAD, w->id_uint, word, ptr);
+            sw_set_dst(w, in->dst_reg,
+                       sw_subword_from_word(w, word, byteoff, in->cmp));
+            break;
+        }
         uint32_t idx = sw_addr_index(w, &in->addr, &b, &sh);
         if (sh < 0) {
             sw_set_dst(w, in->dst_reg,
@@ -1619,6 +1727,31 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
             sw_emit4(w, (uint16_t)in->cmp, w->id_bool, r, a, b);
         }
         sw_set_dst(w, in->dst_reg, r);
+        break;
+    }
+    case OPK_UNARY_F: {
+        uint32_t a = sw_src_float(w, &in->src[0]);
+        uint32_t res = sw_id(w);
+        uint32_t o[5] = { w->id_float, res, w->id_glsl, (uint32_t)in->cmp, a };
+        sw_emit(w, OP_EXT_INST, 5, o);
+        sw_set_dst(w, in->dst_reg, res);
+        break;
+    }
+    case OPK_BINARY_F: {
+        uint32_t a = sw_src_float(w, &in->src[0]);
+        uint32_t b = sw_src_float(w, &in->src[1]);
+        uint32_t res = sw_id(w);
+        uint32_t o[6] = { w->id_float, res, w->id_glsl, (uint32_t)in->cmp, a, b };
+        sw_emit(w, OP_EXT_INST, 6, o);
+        sw_set_dst(w, in->dst_reg, res);
+        break;
+    }
+    case OPK_FDIV: {
+        uint32_t a = sw_src_float(w, &in->src[0]);
+        uint32_t b = sw_src_float(w, &in->src[1]);
+        uint32_t res = sw_id(w);
+        sw_emit4(w, OP_FDIV, w->id_float, res, a, b);
+        sw_set_dst(w, in->dst_reg, res);
         break;
     }
     case OPK_ADD:
@@ -2205,6 +2338,7 @@ static suda_result_t sw_compile(ptx_program_t *pg, unsigned bx, unsigned by,
     w.id_var_ctaid = sw_id(&w);
     w.id_var_nctaid = sw_id(&w);
     w.id_workgroupsize = sw_id(&w);
+    w.id_glsl = sw_id(&w);
 
     for (int b = 0; b < pg->sig.buffer_count; b++) {
         w.id_buf_rarr[b] = sw_id(&w);
@@ -2237,6 +2371,27 @@ static suda_result_t sw_compile(ptx_program_t *pg, unsigned bx, unsigned by,
         uint32_t cap_i64 = 11; /* Int64 */
         sw_emit(&w, OP_CAPABILITY, 1, &cap_i64);
     }
+    /* GLSL.std.450 extended instruction set (ex2/lg2/rsqrt/sqrt/abs/max/min).
+     * Must live in the import section, before OpMemoryModel. */
+    {
+        static const char k_glsl[] = "GLSL.std.450";
+        uint32_t ops[8];
+        int k = 0;
+        size_t nl = sizeof(k_glsl); /* includes trailing NUL */
+        size_t nw = (nl + 3) / 4;
+        ops[k++] = w.id_glsl;
+        for (size_t wi = 0; wi < nw && k < 8; wi++) {
+            uint32_t word = 0;
+            for (int b = 0; b < 4; b++) {
+                size_t idx = wi * 4 + b;
+                char c = idx < nl ? k_glsl[idx] : '\0';
+                word |= (uint32_t)(unsigned char)c << (8 * b);
+            }
+            ops[k++] = word;
+        }
+        sw_emit(&w, OP_EXT_INST_IMPORT, (uint16_t)k, ops);
+    }
+
     uint32_t mm[2] = { 0, 1 }; /* Logical, GLSL450 */
     sw_emit(&w, OP_MEMORY_MODEL, 2, mm);
 
