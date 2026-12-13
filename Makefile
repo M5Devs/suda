@@ -68,7 +68,7 @@ test: $(TEST_BINS)
 	@set -e; \
 	for t in $(TEST_BINS); do \
 		echo "=== Running $$t ==="; \
-		LD_LIBRARY_PATH=. ./$$t; \
+		LD_LIBRARY_PATH=.:$$LD_LIBRARY_PATH ./$$t; \
 	done
 
 run-tests: test
