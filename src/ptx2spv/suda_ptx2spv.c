@@ -1559,6 +1559,21 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
     case OPK_MOV: {
         int is_float = (in->dst_reg >= 0 &&
                         w->pg->regs[in->dst_reg].type == RT_F32);
+        /* A 64-bit pointer register copied from another pointer must inherit
+         * its buffer provenance (nvcc does `mov.u64 %rd, %rd_cvta`). */
+        if (!is_float && in->dst_reg >= 0 &&
+            w->pg->regs[in->dst_reg].type == RT_I64 &&
+            in->src_count > 0 && in->src[0].kind == SK_REG) {
+            int ri = ptx_reg_find(w->pg, in->src[0].name);
+            if (ri >= 0 && w->pg->regs[ri].prov_binding != -2) {
+                ptx_reg_t *d = &w->pg->regs[in->dst_reg];
+                d->prov_binding = w->pg->regs[ri].prov_binding;
+                d->prov_shared = w->pg->regs[ri].prov_shared;
+                d->prov_off = w->pg->regs[ri].prov_off;
+                d->id = w->pg->regs[ri].id;
+                break;
+            }
+        }
         uint32_t v = is_float ? sw_src_float(w, &in->src[0])
                               : sw_src_uint(w, &in->src[0]);
         sw_set_dst(w, in->dst_reg, v);
