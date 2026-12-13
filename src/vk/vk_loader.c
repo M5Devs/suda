@@ -198,13 +198,22 @@ static suda_result_t suda_vk_create_device(VkPhysicalDevice pdev, VkDevice *dev)
         .pQueuePriorities = &priority,
     };
 
+    /* Enable 64-bit integer support when the device offers it (needed for
+     * mul.wide / 64-bit byte-offset addressing). */
+    VkPhysicalDeviceFeatures avail;
+    VkPhysicalDeviceFeatures enabled;
+    memset(&avail, 0, sizeof(avail));
+    memset(&enabled, 0, sizeof(enabled));
+    g_vk.vkGetPhysicalDeviceFeatures(pdev, &avail);
+    enabled.shaderInt64 = avail.shaderInt64;
+
     VkDeviceCreateInfo create_info = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &queue_create,
         .enabledExtensionCount = 0,
         .ppEnabledExtensionNames = NULL,
-        .pEnabledFeatures = NULL,
+        .pEnabledFeatures = &enabled,
     };
 
     uint32_t r = g_vk.vkCreateDevice(pdev, &create_info, NULL, dev);

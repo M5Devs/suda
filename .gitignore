@@ -8,13 +8,9 @@
 libsuda.a
 libsuda.so
 
-# Test binaries
-tests/test_vector_add
-tests/test_vulkan_smoke
-tests/test_spirv_validation
-tests/test_saxpy
-tests/test_vector_mul
-tests/test_shared_reduction
+# Test binaries (sources are kept; built binaries/objects ignored)
+tests/test_*
+!tests/test_*.c
 tests/*.o
 *.d
 
