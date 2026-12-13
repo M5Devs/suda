@@ -580,8 +580,15 @@ typedef struct VkPhysicalDeviceFeatures {
     VkBool32 vertexPipelineStoresAndAtomics;
     VkBool32 fragmentStoresAndAtomics;
     VkBool32 shaderTessellationAndGeometryPointSize;
-    VkBool32 shaderImageGpuExtended;
-    VkBool32 shaderImageArrayNonUniform;
+    VkBool32 shaderImageGatherExtended;
+    VkBool32 shaderStorageImageExtendedFormats;
+    VkBool32 shaderStorageImageMultisample;
+    VkBool32 shaderStorageImageReadWithoutFormat;
+    VkBool32 shaderStorageImageWriteWithoutFormat;
+    VkBool32 shaderUniformBufferArrayDynamicIndexing;
+    VkBool32 shaderSampledImageArrayDynamicIndexing;
+    VkBool32 shaderStorageBufferArrayDynamicIndexing;
+    VkBool32 shaderStorageImageArrayDynamicIndexing;
     VkBool32 shaderClipDistance;
     VkBool32 shaderCullDistance;
     VkBool32 shaderFloat64;
@@ -594,8 +601,9 @@ typedef struct VkPhysicalDeviceFeatures {
     VkBool32 sparseResidencyImage2D;
     VkBool32 sparseResidencyImage3D;
     VkBool32 sparseResidency2Samples;
-    VkBool32 sparseResidency3Samples;
     VkBool32 sparseResidency4Samples;
+    VkBool32 sparseResidency8Samples;
+    VkBool32 sparseResidency16Samples;
     VkBool32 sparseResidencyAliased;
     VkBool32 variableMultisampleRate;
     VkBool32 inheritedQueries;
@@ -963,8 +971,8 @@ typedef struct suda_vk_fn_table {
  * smash the stack. */
 _Static_assert(sizeof(VkPhysicalDeviceProperties) == 824,
                "VkPhysicalDeviceProperties must be 824 bytes on x86_64");
-_Static_assert(sizeof(VkPhysicalDeviceFeatures) == 188,
-               "VkPhysicalDeviceFeatures must be 188 bytes");
+_Static_assert(sizeof(VkPhysicalDeviceFeatures) == 220,
+               "VkPhysicalDeviceFeatures must be 220 bytes");
 _Static_assert(sizeof(VkPhysicalDeviceLimits) == 504,
                "VkPhysicalDeviceLimits must be 504 bytes");
 _Static_assert(sizeof(VkPhysicalDeviceSparseProperties) == 20,

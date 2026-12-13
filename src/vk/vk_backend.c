@@ -61,6 +61,46 @@ static struct suda_function_obj *g_function_list;
 #define SUDA_MEM_MAGIC 0x53554441u  /* 'SUDA' */
 
 /* =========================================================================
+ * Diagnostics (Step 0): gated by SUDA_DEBUG, zero overhead when disabled
+ * ========================================================================= */
+
+static int suda_debug_flag = -1;
+
+static int suda_debug(void)
+{
+    if (suda_debug_flag < 0)
+        suda_debug_flag = getenv("SUDA_DEBUG") ? 1 : 0;
+    return suda_debug_flag;
+}
+
+#define SUDA_DBG(...) do { if (suda_debug()) { \
+    fprintf(stderr, "[suda] " __VA_ARGS__); fflush(stderr); } } while (0)
+
+/* Dump a failing SPIR-V binary to /tmp/suda_fail.spv and (best effort)
+ * disassemble it so the offending instructions are visible. */
+static void suda_dump_spirv(const uint32_t *words, size_t count,
+                            const char *reason)
+{
+    if (!words || count == 0)
+        return;
+    const char *path = "/tmp/suda_fail.spv";
+    FILE *f = fopen(path, "wb");
+    if (f) {
+        fwrite(words, sizeof(uint32_t), count, f);
+        fclose(f);
+    }
+    fprintf(stderr, "[suda] dumped failing SPIR-V (%zu words) -> %s (%s)\n",
+            count, path, reason);
+    fflush(stderr);
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd),
+             "command -v spirv-dis >/dev/null 2>&1 && "
+             "spirv-dis %s 2>&1 | head -n 200 1>&2", path);
+    int rc = system(cmd);
+    (void)rc;
+}
+
+/* =========================================================================
  * Init / shutdown
  * ========================================================================= */
 
@@ -490,6 +530,7 @@ suda_result_t suda_vk_mem_free(void *dptr)
 static suda_result_t vk_copy_host_to_device(suda_mem_obj_t *mobj, const void *src,
                                             size_t count)
 {
+    SUDA_DBG("memcpy H2D: %zu bytes\n", count);
     if (count > mobj->size)
         return SUDA_ERROR_INVALID_VALUE;
 
@@ -551,6 +592,7 @@ static suda_result_t vk_copy_host_to_device(suda_mem_obj_t *mobj, const void *sr
 static suda_result_t vk_copy_device_to_host(suda_mem_obj_t *mobj, void *dst,
                                             size_t count)
 {
+    SUDA_DBG("memcpy D2H: %zu bytes\n", count);
     if (count > mobj->size)
         return SUDA_ERROR_INVALID_VALUE;
 
@@ -888,6 +930,9 @@ static suda_result_t vk_build_pipeline(suda_function_obj_t *fobj,
         return SUDA_ERROR_INVALID_PTX;
     }
 
+    SUDA_DBG("pipeline: entry=%s block=%ux%ux%u spirv=%zu words\n",
+             fobj->name, bx, by, bz, spirv_bytes / sizeof(uint32_t));
+
     suda_result_t result = SUDA_SUCCESS;
 
     VkShaderModuleCreateInfo smci = {
@@ -963,6 +1008,9 @@ static suda_result_t vk_build_pipeline(suda_function_obj_t *fobj,
     fobj->built = 1;
 
 done:
+    if (result != SUDA_SUCCESS)
+        suda_dump_spirv(spirv, spirv_bytes / sizeof(uint32_t),
+                        "Vulkan pipeline creation failed");
     (void)cache_owned;
     suda_spirv_binary_destroy(&compiled);
     if (result != SUDA_SUCCESS)
@@ -1120,6 +1168,9 @@ suda_result_t suda_vk_launch_kernel(suda_function_t f,
         g_vk.vkUpdateDescriptorSets(g_vk_device, (uint32_t)nwrites, writes, 0, NULL);
 
     /* Record + submit the dispatch. */
+    SUDA_DBG("dispatch: grid=%ux%ux%u block=%ux%ux%u binds=%u\n",
+             grid_dim_x, grid_dim_y, grid_dim_z,
+             block_dim_x, block_dim_y, block_dim_z, nbind);
     cb = vk_oneshot_begin();
     if (cb == VK_NULL_HANDLE) { result = SUDA_ERROR_UNKNOWN; goto cleanup; }
     g_vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, fobj->pipeline);
@@ -1128,6 +1179,17 @@ suda_result_t suda_vk_launch_kernel(suda_function_t f,
     g_vk.vkCmdDispatch(cb, grid_dim_x, grid_dim_y, grid_dim_z);
     result = vk_oneshot_end_submit(cb);
     cb = VK_NULL_HANDLE;
+    if (result != SUDA_SUCCESS) {
+        fprintf(stderr, "[suda] dispatch failed (result=%d)\n", (int)result);
+        suda_module_obj_t *mobj = (suda_module_obj_t *)fobj->module;
+        suda_spirv_binary_t tmp;
+        suda_spirv_binary_init(&tmp);
+        if (suda_ptx2spv_compile_ex(mobj->source, &fobj->sig, block_dim_x,
+                                    block_dim_y, block_dim_z, &tmp)
+            == SUDA_SUCCESS)
+            suda_dump_spirv(tmp.words, tmp.count, "dispatch failed");
+        suda_spirv_binary_destroy(&tmp);
+    }
 
 cleanup:
     if (args_host)
