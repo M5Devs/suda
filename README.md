@@ -105,11 +105,13 @@ The PTX→SPIR-V emitter now lowers real control flow and 2D indexing:
   `bar.sync`, k-loop, `fma.f32`) computes `C = A*B` and matches a host reference.
 
 Every emitted kernel (vector add, SAXPY, vector mul, reduction, multi-block,
-loop, SGEMM) is validated with `spirv-val`. The SGEMM kernel is written in
-nvcc-style PTX (`cvta.to.global`, `mul.wide.s32`, `add.s64`, labels/`bra`,
-`.shared`, `bar.sync`), which exercises the `nvcc --ptx` compatibility surface;
-the CI image does not ship `nvcc`, so that kernel stands in for a live
-`nvcc --ptx` round-trip.
+loop, SGEMM, nvcc-style SAXPY) is validated with `spirv-val`.
+`tests/test_nvcc_style.c` locks in the `nvcc --ptx` surface: `.visible .entry`,
+register-array declarations (`.reg .b32 %r<6>;`), `ld.param.u64` into a pointer
+register followed by `cvta.to.global`, an early-exit `@%p bra $L`, and
+`fma.rn.f32`. A live `nvcc --ptx` round-trip (CUDA 13.0, `sm_75`) was verified
+on a Colab Tesla T4: the nvcc-generated SAXPY PTX is fed straight to `suda` and
+computes correct results. `nvcc` is not required by the build or CI.
 
 ## License
 

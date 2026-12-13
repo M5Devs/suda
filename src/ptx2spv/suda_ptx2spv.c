@@ -752,8 +752,8 @@ static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
             in->src_count = 2;
         }
         produced = 1;
-    } else if (strcmp(mn, "add.f32") == 0 || strcmp(mn, "sub.f32") == 0 ||
-               strcmp(mn, "mul.f32") == 0) {
+    } else if ((strncmp(mn, "add.", 4) == 0 || strncmp(mn, "sub.", 4) == 0 ||
+                strncmp(mn, "mul.", 4) == 0) && strstr(mn, "f32") != NULL) {
         in->kind = (mn[0] == 'a') ? OPK_ADD : (mn[0] == 's') ? OPK_SUB : OPK_MUL;
         if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], RT_F32);
         if (n >= 4) {
@@ -762,7 +762,8 @@ static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
             in->src_count = 2;
         }
         produced = 1;
-    } else if (strcmp(mn, "fma.f32") == 0 || strcmp(mn, "mad.f32") == 0) {
+    } else if ((strncmp(mn, "fma.", 4) == 0 || strncmp(mn, "mad.", 4) == 0) &&
+               strstr(mn, "f32") != NULL) {
         in->kind = OPK_FMA;
         if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], RT_F32);
         if (n >= 5) {
@@ -1450,9 +1451,22 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
         if (in->src_count > 0 && in->src[0].kind == SK_SCALAR)
             slot = ptx_scalar_slot(&w->pg->sig, in->src[0].name);
         if (slot < 0) {
-            sw_set_dst(w, in->dst_reg,
-                       in->elem_is_float ? sw_const_float(w, 0.0f)
-                                         : sw_const_uint(w, 0));
+            /* A buffer pointer parameter: carry its binding as provenance so a
+             * later cvta.to.global / add.s64 / ld.global resolves the right
+             * descriptor (nvcc loads params into %rd before cvta). */
+            int b = (in->src_count > 0 && in->src[0].kind == SK_REG)
+                        ? ptx_buffer_binding(&w->pg->sig, in->src[0].name)
+                        : -1;
+            if (b >= 0 && in->dst_reg >= 0) {
+                ptx_reg_t *d = &w->pg->regs[in->dst_reg];
+                d->prov_binding = b;
+                d->prov_shared = -1;
+                d->prov_off = 0;
+            } else {
+                sw_set_dst(w, in->dst_reg,
+                           in->elem_is_float ? sw_const_float(w, 0.0f)
+                                             : sw_const_uint(w, 0));
+            }
             break;
         }
         uint32_t raw = sw_load_scalar_u32(w, slot);
@@ -1603,10 +1617,23 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
             d->prov_off = 0;
             if (in->src_count > 0 && in->src[0].kind == SK_REG) {
                 int b = ptx_buffer_binding(&w->pg->sig, in->src[0].name);
+                int sh = -1;
+                uint32_t off = 0;
+                int ri = ptx_reg_find(w->pg, in->src[0].name);
+                if (b < 0 && ri >= 0 && w->pg->regs[ri].prov_binding >= 0) {
+                    b = w->pg->regs[ri].prov_binding;
+                    off = w->pg->regs[ri].prov_off;
+                }
                 if (b >= 0) {
                     d->prov_binding = b;
+                    d->prov_off = off;
                 } else {
-                    int sh = ptx_shared_find(w->pg, in->src[0].name);
+                    if (ri >= 0 && w->pg->regs[ri].prov_binding == -1) {
+                        sh = w->pg->regs[ri].prov_shared;
+                        d->prov_off = w->pg->regs[ri].prov_off;
+                    } else {
+                        sh = ptx_shared_find(w->pg, in->src[0].name);
+                    }
                     if (sh >= 0) {
                         d->prov_binding = -1;
                         d->prov_shared = sh;
@@ -1816,6 +1843,28 @@ static void sw_emit_seq(sw_t *w, int from, int to)
         }
 
         if (in->kind == OPK_BRA) {
+            if (in->pred_reg >= 0 && in->label > i &&
+                sw_find_back_edge(pg, in->label, to) < 0) {
+                /* nvcc early-exit: `@p bra L` skips a region.  Lower it as
+                 * `if (p) goto L; else { body }` with a selection merge. */
+                int end = in->label;
+                uint32_t p = pg->regs[in->pred_reg].id;
+                uint32_t m = sw_id(w), bb = sw_id(w);
+                sw_emit2(w, OP_SELECTION_MERGE, m, 0);
+                if (in->pred_invert)
+                    sw_emit3(w, OP_BRANCH_CONDITIONAL, p, bb, m);
+                else
+                    sw_emit3(w, OP_BRANCH_CONDITIONAL, p, m, bb);
+                sw_emit(w, OP_LABEL, 1, &bb);
+                w->cur_block = bb;
+                sw_emit_seq(w, i + 1, end);
+                if (!w->terminated)
+                    sw_emit(w, OP_BRANCH, 1, &m);
+                sw_emit(w, OP_LABEL, 1, &m);
+                w->cur_block = m;
+                i = end + 1;
+                continue;
+            }
             i++;
             continue;
         }
