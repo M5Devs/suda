@@ -293,6 +293,41 @@ static const char *k_psum =
     "    ret;\n"
     "}\n";
 
+
+static const char *k_histogram =
+    ".version 9.0\n"
+    ".target sm_75\n"
+    ".address_size 64\n"
+    ".visible .entry histogram(\n"
+    "    .param .u64 hist_param_0,\n"
+    "    .param .u64 hist_param_1,\n"
+    "    .param .u32 hist_param_2\n"
+    ")\n"
+    "{\n"
+    "    .reg .pred %p<4>;\n"
+    "    .reg .b32 %r<16>;\n"
+    "    .reg .b64 %rd<8>;\n"
+    "    ld.param.u64 %rd1, [hist_param_0];\n"
+    "    ld.param.u64 %rd2, [hist_param_1];\n"
+    "    ld.param.u32 %r1, [hist_param_2];\n"
+    "    mov.u32 %r2, %ctaid.x;\n"
+    "    mov.u32 %r3, %ntid.x;\n"
+    "    mov.u32 %r4, %tid.x;\n"
+    "    mad.lo.s32 %r5, %r2, %r3, %r4;\n"
+    "    setp.ge.s32 %p1, %r5, %r1;\n"
+    "    @%p1 bra $L_END;\n"
+    "    cvta.to.global.u64 %rd3, %rd1;\n"
+    "    cvta.to.global.u64 %rd4, %rd2;\n"
+    "    mul.wide.s32 %rd5, %r5, 4;\n"
+    "    add.s64 %rd3, %rd3, %rd5;\n"
+    "    ld.global.u32 %r6, [%rd3];\n"
+    "    and.b32 %r7, %r6, 255;\n"
+    "    mul.wide.s32 %rd6, %r7, 4;\n"
+    "    add.s64 %rd4, %rd4, %rd6;\n"
+    "    atom.global.add.u32 %r8, [%rd4], 1;\n"
+    "$L_END:\n"
+    "    ret;\n"
+    "}\n";
 struct kernel { const char *name; const char *ptx; };
 
 static int validate_kernel(const struct kernel *k)
@@ -377,6 +412,7 @@ int main(void)
         { "nvcc_saxpy", k_nvcc_saxpy },
         { "control",    k_control_flow },
         { "psum",       k_psum },
+        { "histogram",  k_histogram },
     };
     const size_t nk = sizeof(kernels) / sizeof(kernels[0]);
 

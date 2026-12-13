@@ -732,6 +732,23 @@ static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
             in->src_count = 1;
         }
         produced = 1;
+    } else if ((strncmp(mn, "atom.", 5) == 0 || strncmp(mn, "red.", 4) == 0) &&
+               strstr(mn, "add") != NULL) {
+        int is_red = (mn[0] == 'r');
+        in->kind = OPK_ATOM_ADD;
+        in->cmp = (strstr(mn, "shared") != NULL) ? 2 : 1; /* Workgroup | Device */
+        if (!is_red && n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], RT_I32);
+        for (int k = is_red ? 1 : 2; k < n; k++) {
+            if (strcmp(tok[k], "[") == 0) lb = k;
+            else if (strcmp(tok[k], "]") == 0) { rb = k; break; }
+        }
+        if (lb >= 0 && rb > lb)
+            ptx_parse_addr(pg, &in->addr, tok + lb + 1, rb - lb - 1);
+        if (rb >= 0 && rb + 1 < n) {
+            in->src[0] = ptx_resolve_src(pg, tok[rb + 1]);
+            in->src_count = 1;
+        }
+        produced = 1;
     } else if (strncmp(mn, "ld.param.", 9) == 0) {
         in->kind = OPK_LD_PARAM;
         if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], dst_type);
@@ -1050,7 +1067,7 @@ typedef struct sw {
     uint32_t bound;
 
     uint32_t id_void, id_bool, id_uint, id_u64, id_float, id_uvec3, id_void_fn;
-    uint32_t id_ptr_uniform_float, id_ptr_uniform_uint, id_ptr_wg_float;
+    uint32_t id_ptr_uniform_float, id_ptr_uniform_uint, id_ptr_wg_float, id_ptr_wg_uint;
     uint32_t id_ptr_input_uvec3;
     uint32_t id_var_tid, id_var_ctaid, id_var_nctaid;
     uint32_t id_workgroupsize;
@@ -1133,6 +1150,7 @@ static void sw_emit_constants(sw_t *w)
     } while (0)
 
     UADD(0);
+    UADD(1);
     UADD(2);
     UADD(w->bx);
     UADD(w->by);
@@ -1142,7 +1160,8 @@ static void sw_emit_constants(sw_t *w)
         ptx_instr_t *in = &pg->insts[i];
         if (in->kind == OPK_BAR) need_barrier = 1;
         if (in->kind == OPK_LD_GLOBAL || in->kind == OPK_ST_GLOBAL ||
-            in->kind == OPK_LD_SHARED || in->kind == OPK_ST_SHARED) {
+            in->kind == OPK_LD_SHARED || in->kind == OPK_ST_SHARED ||
+            in->kind == OPK_ATOM_ADD) {
             for (int e = 0; e < in->addr.expr.n; e++)
                 if (in->addr.expr.items[e].kind == EX_LEAF_IMM)
                     UADD(in->addr.expr.items[e].imm);
@@ -1431,16 +1450,16 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
         if (b < 0) b = 0;
         uint32_t c0 = sw_const_uint(w, 0);
         uint32_t ptr = sw_id(w);
-        uint32_t o[5] = { w->id_ptr_uniform_float, ptr, w->id_buf_var[b], c0, idx };
+        uint32_t o[5] = { w->id_ptr_uniform_uint, ptr, w->id_buf_var[b], c0, idx };
         sw_emit(w, OP_ACCESS_CHAIN, 5, o);
-        uint32_t fv = sw_id(w);
-        sw_emit3(w, OP_LOAD, w->id_float, fv, ptr);
+        uint32_t uv = sw_id(w);
+        sw_emit3(w, OP_LOAD, w->id_uint, uv, ptr);
         if (in->elem_is_float) {
-            sw_set_dst(w, in->dst_reg, fv);
+            uint32_t f = sw_id(w);
+            sw_emit3(w, OP_BITCAST, w->id_float, f, uv);
+            sw_set_dst(w, in->dst_reg, f);
         } else {
-            uint32_t u = sw_id(w);
-            sw_emit3(w, OP_BITCAST, w->id_uint, u, fv);
-            sw_set_dst(w, in->dst_reg, u);
+            sw_set_dst(w, in->dst_reg, uv);
         }
         break;
     }
@@ -1450,15 +1469,15 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
         if (b < 0) b = 0;
         uint32_t c0 = sw_const_uint(w, 0);
         uint32_t ptr = sw_id(w);
-        uint32_t o[5] = { w->id_ptr_uniform_float, ptr, w->id_buf_var[b], c0, idx };
+        uint32_t o[5] = { w->id_ptr_uniform_uint, ptr, w->id_buf_var[b], c0, idx };
         sw_emit(w, OP_ACCESS_CHAIN, 5, o);
         uint32_t val;
         if (in->elem_is_float) {
-            val = sw_src_float(w, &in->src[0]);
-        } else {
-            uint32_t u = sw_src_uint(w, &in->src[0]);
+            uint32_t f = sw_src_float(w, &in->src[0]);
             val = sw_id(w);
-            sw_emit3(w, OP_BITCAST, w->id_float, val, u);
+            sw_emit3(w, OP_BITCAST, w->id_uint, val, f);
+        } else {
+            val = sw_src_uint(w, &in->src[0]);
         }
         sw_emit2(w, OP_STORE, ptr, val);
         break;
@@ -1473,16 +1492,16 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
             break;
         }
         uint32_t ptr = sw_id(w);
-        uint32_t o[4] = { w->id_ptr_wg_float, ptr, w->id_sh_var[sh], idx };
+        uint32_t o[4] = { w->id_ptr_wg_uint, ptr, w->id_sh_var[sh], idx };
         sw_emit(w, OP_ACCESS_CHAIN, 4, o);
-        uint32_t fv = sw_id(w);
-        sw_emit3(w, OP_LOAD, w->id_float, fv, ptr);
+        uint32_t uv = sw_id(w);
+        sw_emit3(w, OP_LOAD, w->id_uint, uv, ptr);
         if (in->elem_is_float) {
-            sw_set_dst(w, in->dst_reg, fv);
+            uint32_t f = sw_id(w);
+            sw_emit3(w, OP_BITCAST, w->id_float, f, uv);
+            sw_set_dst(w, in->dst_reg, f);
         } else {
-            uint32_t u = sw_id(w);
-            sw_emit3(w, OP_BITCAST, w->id_uint, u, fv);
-            sw_set_dst(w, in->dst_reg, u);
+            sw_set_dst(w, in->dst_reg, uv);
         }
         break;
     }
@@ -1491,15 +1510,15 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
         uint32_t idx = sw_addr_index(w, &in->addr, &b, &sh);
         if (sh < 0) break;
         uint32_t ptr = sw_id(w);
-        uint32_t o[4] = { w->id_ptr_wg_float, ptr, w->id_sh_var[sh], idx };
+        uint32_t o[4] = { w->id_ptr_wg_uint, ptr, w->id_sh_var[sh], idx };
         sw_emit(w, OP_ACCESS_CHAIN, 4, o);
         uint32_t val;
         if (in->elem_is_float) {
-            val = sw_src_float(w, &in->src[0]);
-        } else {
-            uint32_t u = sw_src_uint(w, &in->src[0]);
+            uint32_t f = sw_src_float(w, &in->src[0]);
             val = sw_id(w);
-            sw_emit3(w, OP_BITCAST, w->id_float, val, u);
+            sw_emit3(w, OP_BITCAST, w->id_uint, val, f);
+        } else {
+            val = sw_src_uint(w, &in->src[0]);
         }
         sw_emit2(w, OP_STORE, ptr, val);
         break;
@@ -1726,6 +1745,29 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
                 }
             }
         }
+        break;
+    }
+    case OPK_ATOM_ADD: {
+        int b = -1, sh = -1;
+        uint32_t idx = sw_addr_index(w, &in->addr, &b, &sh);
+        uint32_t ptr = sw_id(w);
+        if (in->cmp == 2) {
+            if (sh < 0) { sw_set_dst(w, in->dst_reg, sw_const_uint(w, 0)); break; }
+            uint32_t o[4] = { w->id_ptr_wg_uint, ptr, w->id_sh_var[sh], idx };
+            sw_emit(w, OP_ACCESS_CHAIN, 4, o);
+        } else {
+            if (b < 0) b = 0;
+            uint32_t c0 = sw_const_uint(w, 0);
+            uint32_t o[5] = { w->id_ptr_uniform_uint, ptr, w->id_buf_var[b], c0, idx };
+            sw_emit(w, OP_ACCESS_CHAIN, 5, o);
+        }
+        uint32_t scope = sw_const_uint(w, (uint32_t)in->cmp);
+        uint32_t sem = sw_const_uint(w, 0);
+        uint32_t val = sw_src_uint(w, &in->src[0]);
+        uint32_t res = sw_id(w);
+        uint32_t o[6] = { w->id_uint, res, ptr, scope, sem, val };
+        sw_emit(w, OP_ATOMIC_IADD, 6, o);
+        sw_set_dst(w, in->dst_reg, res);
         break;
     }
     case OPK_BAR: {
@@ -2142,6 +2184,7 @@ static suda_result_t sw_compile(ptx_program_t *pg, unsigned bx, unsigned by,
     w.id_ptr_uniform_float = sw_id(&w);
     w.id_ptr_uniform_uint = sw_id(&w);
     w.id_ptr_wg_float = sw_id(&w);
+    w.id_ptr_wg_uint = sw_id(&w);
     w.id_ptr_input_uvec3 = sw_id(&w);
     w.id_var_tid = sw_id(&w);
     w.id_var_ctaid = sw_id(&w);
@@ -2253,6 +2296,8 @@ static suda_result_t sw_compile(ptx_program_t *pg, unsigned bx, unsigned by,
     sw_emit(&w, OP_TYPE_POINTER, 3,
             (uint32_t[]){ w.id_ptr_wg_float, SC_WORKGROUP, w.id_float });
     sw_emit(&w, OP_TYPE_POINTER, 3,
+            (uint32_t[]){ w.id_ptr_wg_uint, SC_WORKGROUP, w.id_uint });
+    sw_emit(&w, OP_TYPE_POINTER, 3,
             (uint32_t[]){ w.id_ptr_input_uvec3, SC_INPUT, w.id_uvec3 });
 
     /* ---- Constants (all needed, emitted before use) ---- */
@@ -2268,7 +2313,7 @@ static suda_result_t sw_compile(ptx_program_t *pg, unsigned bx, unsigned by,
 
     /* ---- Remaining types ---- */
     for (int b = 0; b < pg->sig.buffer_count; b++) {
-        sw_emit2(&w, OP_TYPE_RUNTIME_ARRAY, w.id_buf_rarr[b], w.id_float);
+        sw_emit2(&w, OP_TYPE_RUNTIME_ARRAY, w.id_buf_rarr[b], w.id_uint);
         sw_emit2(&w, OP_TYPE_STRUCT, w.id_buf_struct[b], w.id_buf_rarr[b]);
         sw_emit3(&w, OP_TYPE_POINTER, w.id_buf_ptr[b], SC_STORAGE_BUFFER, w.id_buf_struct[b]);
     }
@@ -2279,7 +2324,7 @@ static suda_result_t sw_compile(ptx_program_t *pg, unsigned bx, unsigned by,
     }
     for (int s = 0; s < pg->shared_count; s++) {
         uint32_t cnt = sw_const_uint(&w, pg->shared[s].count);
-        sw_emit3(&w, OP_TYPE_ARRAY, w.id_sh_arr[s], w.id_float, cnt);
+        sw_emit3(&w, OP_TYPE_ARRAY, w.id_sh_arr[s], w.id_uint, cnt);
         sw_emit3(&w, OP_TYPE_POINTER, w.id_sh_ptr[s], SC_WORKGROUP, w.id_sh_arr[s]);
     }
 
