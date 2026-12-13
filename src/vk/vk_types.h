@@ -103,27 +103,29 @@ typedef uint32_t VkPipelineLayoutCreateFlags;
 #define VK_ERROR_UNKNOWN -13
 
 #define VK_API_VERSION_1_0 0x00400000u  /* VK_MAKE_API_VERSION(0, 1, 0, 0) */
+#define VK_API_VERSION_1_1 0x00401000u  /* VK_MAKE_API_VERSION(0, 1, 1, 0) */
 
 #define VK_STRUCTURE_TYPE_APPLICATION_INFO 0
 #define VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO 1
-#define VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO 5
-#define VK_STRUCTURE_TYPE_SUBMIT_INFO 14
-#define VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO 10
-#define VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO 14
-#define VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO 27
-#define VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO 41
-#define VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO 43
-#define VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO 39
-#define VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO 24
-#define VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO 25
-#define VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO 26
-#define VK_STRUCTURE_TYPE_PIPELINE_BIND_POINT 1000
-#define VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO 28
-#define VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO 30
-#define VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET 32
-#define VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO 4
-#define VK_STRUCTURE_TYPE_FENCE_CREATE_INFO 21
-#define VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO 22
+#define VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO 2
+#define VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO 3
+#define VK_STRUCTURE_TYPE_SUBMIT_INFO 4
+#define VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO 5
+#define VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE 6
+#define VK_STRUCTURE_TYPE_FENCE_CREATE_INFO 8
+#define VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO 9
+#define VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO 12
+#define VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO 16
+#define VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO 18
+#define VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO 29
+#define VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO 30
+#define VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO 32
+#define VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO 33
+#define VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO 34
+#define VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET 35
+#define VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO 39
+#define VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO 40
+#define VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO 42
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES 2
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES 3
 #define VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES 6
@@ -143,7 +145,8 @@ typedef uint32_t VkPipelineLayoutCreateFlags;
 
 #define VK_SHADER_STAGE_COMPUTE_BIT 0x00000020
 
-#define VK_DESCRIPTOR_TYPE_STORAGE_BUFFER 2
+#define VK_DESCRIPTOR_TYPE_STORAGE_BUFFER 7
+#define VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER 6
 
 #define VK_ACCESS_SHADER_READ_BIT 0x00000004
 #define VK_ACCESS_SHADER_WRITE_BIT 0x00000008
@@ -168,7 +171,7 @@ typedef uint32_t VkPipelineLayoutCreateFlags;
 #define VK_IMAGE_LAYOUT_UNDEFINED 0
 #define VK_IMAGE_LAYOUT_GENERAL 1
 
-#define VK_PIPELINE_BIND_POINT_COMPUTE 0
+#define VK_PIPELINE_BIND_POINT_COMPUTE 1
 
 #define VK_COMMAND_BUFFER_LEVEL_PRIMARY 0
 #define VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT 0x00000001
@@ -186,6 +189,8 @@ typedef uint32_t VkPipelineLayoutCreateFlags;
 
 #define VK_TRUE 1
 #define VK_FALSE 0
+
+#define VK_FENCE_CREATE_SIGNALED_BIT 0x00000001
 
 #define VK_MAX_EXTENSION_NAME_SIZE 256
 #define VK_MAX_PHYSICAL_DEVICE_NAME_SIZE 256
@@ -250,10 +255,10 @@ typedef struct VkSubmitInfo {
     uint32_t                       waitSemaphoreCount;
     const VkSemaphore             *pWaitSemaphores;
     const VkPipelineStageFlags    *pWaitDstStageMask;
-    uint32_t                       signalSemaphoreCount;
-    const VkSemaphore             *pSignalSemaphores;
     uint32_t                       commandBufferCount;
     const VkCommandBuffer         *pCommandBuffers;
+    uint32_t                       signalSemaphoreCount;
+    const VkSemaphore             *pSignalSemaphores;
 } VkSubmitInfo;
 
 typedef struct VkMemoryAllocateInfo {
@@ -403,6 +408,20 @@ typedef struct VkSemaphoreCreateInfo {
     VkSemaphoreCreateFlags  flags;
 } VkSemaphoreCreateInfo;
 
+typedef struct VkBufferCopy {
+    VkDeviceSize srcOffset;
+    VkDeviceSize dstOffset;
+    VkDeviceSize size;
+} VkBufferCopy;
+
+typedef struct VkMappedMemoryRange {
+    VkStructureType sType;
+    const void     *pNext;
+    VkDeviceMemory  memory;
+    VkDeviceSize    offset;
+    VkDeviceSize    size;
+} VkMappedMemoryRange;
+
 typedef struct VkPhysicalDeviceSparseProperties {
     VkBool32 residencyStandard2DBlockShape;
     VkBool32 residencyStandard2DMultisampleBlockShape;
@@ -412,157 +431,112 @@ typedef struct VkPhysicalDeviceSparseProperties {
 } VkPhysicalDeviceSparseProperties;
 
 typedef struct VkPhysicalDeviceLimits {
-    /* Image dimensions */
-    uint32_t maxImageDimension1D;
-    uint32_t maxImageDimension2D;
-    uint32_t maxImageDimension3D;
-    uint32_t maxImageDimensionCube;
-    uint32_t maxImageArrayLayers;
-    uint32_t maxTexelBufferElements;
-    uint32_t maxUniformBufferRange;
-    uint32_t maxStorageBufferRange;
-    uint32_t maxPushConstantsSize;
-
-    /* Memory allocation */
-    uint32_t maxMemoryAllocationCount;
-    uint64_t maxMemoryAllocationSize;
-
-    /* Image counts */
-    uint32_t maxImageCount;
-    uint32_t maxImageCount1D;
-    uint32_t maxImageCount2D;
-    uint32_t maxImageCount3D;
-    uint32_t maxImageCountCube;
-    uint32_t maxImageArrayLayers1D;
-    uint32_t maxImageArrayLayers2D;
-    uint32_t maxImageArrayLayers3D;
-    uint32_t maxImageArrayLayersCube;
-    uint32_t maxTexelBufferElements1D;
-    uint32_t maxTexelBufferElements2D;
-
-    /* Viewports */
-    uint32_t maxViewports;
-    uint32_t maxViewportDimensions[2];
-    uint32_t viewportBoundsRange[2];
-    uint32_t viewportSubPixelBits;
-
-    /* Memory offsets */
-    uint32_t minMemoryMapAlignment;
-    VkDeviceSize minTexelBufferOffsetAlignment;
-    VkDeviceSize minUniformBufferOffsetAlignment;
-    VkDeviceSize minStorageBufferOffsetAlignment;
-    int32_t minTexelOffset;
-    uint32_t maxTexelOffset;
-    int32_t minTexelGatherOffset;
-    uint32_t maxTexelGatherOffset;
-
-    /* Interpolation */
-    int32_t minInterpolationOffset;
-    uint32_t maxInterpolationOffset;
-    uint32_t subPixelInterpolationOffsetBits;
-
-    /* Framebuffer */
-    uint32_t maxFramebufferWidth;
-    uint32_t maxFramebufferHeight;
-    uint32_t maxFramebufferLayers;
-    VkSampleCountFlags framebufferColorSampleCounts;
-    VkSampleCountFlags framebufferDepthSampleCounts;
-    VkSampleCountFlags framebufferStencilSampleCounts;
-    VkSampleCountFlags framebufferNoAttachmentsSampleCounts;
-    VkSampleCountFlags colorSampleCounts;
-    VkSampleCountFlags depthSampleCounts;
-    VkSampleCountFlags stencilSampleCounts;
-    VkSampleCountFlags storageImageSampleCounts;
-    uint32_t maxSampleMaskWords;
-
-    /* Timestamps */
-    VkBool32 timestampComputeAndGraphics;
-    float timestampPeriod;
-
-    /* Clip/cull */
-    uint32_t maxClipDistances;
-    uint32_t maxCullDistances;
-    uint32_t maxCombinedClipAndCullDistances;
-
-    /* Point/line */
-    uint32_t discreteQueuePriorities[2];
-    float pointSizeRange[2];
-    float lineWidthRange[2];
-    float pointSizeGranularity;
-    float lineWidthGranularity;
-    VkBool32 strictLines;
-    VkBool32 standardSampleLocations;
-    VkDeviceSize optimalBufferCopyOffsetAlignment;
-    VkDeviceSize optimalBufferCopyRowPitchAlignment;
-    VkDeviceSize nonCoherentAtomSize;
-
-    /* Descriptor sets */
-    uint32_t maxBoundDescriptorSets;
-    uint32_t maxDescriptorSetUniformBuffers;
-    uint32_t maxDescriptorSetUniformBuffersDynamic;
-    uint32_t maxDescriptorSetStorageBuffers;
-    uint32_t maxDescriptorSetStorageBuffersDynamic;
-    uint32_t maxDescriptorSetSampledImages;
-    uint32_t maxDescriptorSetStorageImages;
-    uint32_t maxDescriptorSetInputAttachments;
-
-    /* Vertex input */
-    uint32_t maxVertexInputAttributes;
-    uint32_t maxVertexInputBindings;
-    uint32_t maxVertexInputAttributeOffset;
-    uint32_t maxVertexInputBindingStride;
-    uint32_t maxVertexOutputComponents;
-
-    /* Tessellation */
-    uint32_t maxTessellationGenerationLevel;
-    uint32_t maxTessellationPatchSize;
-    uint32_t maxTessellationControlPerVertexInputComponents;
-    uint32_t maxTessellationControlPerVertexOutputComponents;
-    uint32_t maxTessellationControlPerPatchOutputComponents;
-    uint32_t maxTessellationControlTotalOutputComponents;
-    uint32_t maxTessellationEvaluationInputComponents;
-    uint32_t maxTessellationEvaluationOutputComponents;
-
-    /* Geometry */
-    uint32_t maxGeometryShaderInvocations;
-    uint32_t maxGeometryInputComponents;
-    uint32_t maxGeometryOutputComponents;
-    uint32_t maxGeometryOutputVertices;
-    uint32_t maxGeometryTotalOutputComponents;
-
-    /* Fragment */
-    uint32_t maxFragmentInputComponents;
-    uint32_t maxFragmentOutputAttachments;
-    uint32_t maxFragmentDualSrcAttachments;
-    uint32_t maxFragmentCombinedOutputResources;
-
-    /* Compute */
-    uint32_t maxComputeSharedMemorySize;
-    uint32_t maxComputeWorkGroupCount[3];
-    uint32_t maxComputeWorkGroupInvocations;
-    uint32_t maxComputeWorkGroupSize[3];
-
-    /* Precision */
-    uint32_t subPixelPrecisionBits;
-    uint32_t subTexelPrecisionBits;
-    uint32_t mipmapPrecisionBits;
-
-    /* Draw */
-    uint32_t maxDrawIndexedIndexValue;
-    uint32_t maxDrawIndirectCount;
-
-    /* Sampler */
-    float maxSamplerLodBias;
-    float maxSamplerAnisotropy;
-
-    /* Storage buffer binding */
-    uint32_t maxStorageBufferBindingCount;
-
-    /* Per-stage descriptor counts */
-    uint32_t maxPerStageDescriptorSamplers;
-    uint32_t maxPerStageDescriptorUniformBuffers;
-    uint32_t maxPerStageDescriptorStorageBuffers;
-    uint32_t maxPerStageDescriptorSampledImages;
+    uint32_t              maxImageDimension1D;
+    uint32_t              maxImageDimension2D;
+    uint32_t              maxImageDimension3D;
+    uint32_t              maxImageDimensionCube;
+    uint32_t              maxImageArrayLayers;
+    uint32_t              maxTexelBufferElements;
+    uint32_t              maxUniformBufferRange;
+    uint32_t              maxStorageBufferRange;
+    uint32_t              maxPushConstantsSize;
+    uint32_t              maxMemoryAllocationCount;
+    uint32_t              maxSamplerAllocationCount;
+    VkDeviceSize          bufferImageGranularity;
+    VkDeviceSize          sparseAddressSpaceSize;
+    uint32_t              maxBoundDescriptorSets;
+    uint32_t              maxPerStageDescriptorSamplers;
+    uint32_t              maxPerStageDescriptorUniformBuffers;
+    uint32_t              maxPerStageDescriptorStorageBuffers;
+    uint32_t              maxPerStageDescriptorSampledImages;
+    uint32_t              maxPerStageDescriptorStorageImages;
+    uint32_t              maxPerStageDescriptorInputAttachments;
+    uint32_t              maxPerStageResources;
+    uint32_t              maxDescriptorSetSamplers;
+    uint32_t              maxDescriptorSetUniformBuffers;
+    uint32_t              maxDescriptorSetUniformBuffersDynamic;
+    uint32_t              maxDescriptorSetStorageBuffers;
+    uint32_t              maxDescriptorSetStorageBuffersDynamic;
+    uint32_t              maxDescriptorSetSampledImages;
+    uint32_t              maxDescriptorSetStorageImages;
+    uint32_t              maxDescriptorSetInputAttachments;
+    uint32_t              maxVertexInputAttributes;
+    uint32_t              maxVertexInputBindings;
+    uint32_t              maxVertexInputAttributeOffset;
+    uint32_t              maxVertexInputBindingStride;
+    uint32_t              maxVertexOutputComponents;
+    uint32_t              maxTessellationGenerationLevel;
+    uint32_t              maxTessellationPatchSize;
+    uint32_t              maxTessellationControlPerVertexInputComponents;
+    uint32_t              maxTessellationControlPerVertexOutputComponents;
+    uint32_t              maxTessellationControlPerPatchOutputComponents;
+    uint32_t              maxTessellationControlTotalOutputComponents;
+    uint32_t              maxTessellationEvaluationInputComponents;
+    uint32_t              maxTessellationEvaluationOutputComponents;
+    uint32_t              maxGeometryShaderInvocations;
+    uint32_t              maxGeometryInputComponents;
+    uint32_t              maxGeometryOutputComponents;
+    uint32_t              maxGeometryOutputVertices;
+    uint32_t              maxGeometryTotalOutputComponents;
+    uint32_t              maxFragmentInputComponents;
+    uint32_t              maxFragmentOutputAttachments;
+    uint32_t              maxFragmentDualSrcAttachments;
+    uint32_t              maxFragmentCombinedOutputResources;
+    uint32_t              maxComputeSharedMemorySize;
+    uint32_t              maxComputeWorkGroupCount[3];
+    uint32_t              maxComputeWorkGroupInvocations;
+    uint32_t              maxComputeWorkGroupSize[3];
+    uint32_t              subPixelPrecisionBits;
+    uint32_t              subTexelPrecisionBits;
+    uint32_t              mipmapPrecisionBits;
+    uint32_t              maxDrawIndexedIndexValue;
+    uint32_t              maxDrawIndirectCount;
+    float                 maxSamplerLodBias;
+    float                 maxSamplerAnisotropy;
+    uint32_t              maxViewports;
+    uint32_t              maxViewportDimensions[2];
+    float                 viewportBoundsRange[2];
+    uint32_t              viewportSubPixelBits;
+    size_t                minMemoryMapAlignment;
+    VkDeviceSize          minTexelBufferOffsetAlignment;
+    VkDeviceSize          minUniformBufferOffsetAlignment;
+    VkDeviceSize          minStorageBufferOffsetAlignment;
+    int32_t               minTexelOffset;
+    uint32_t              maxTexelOffset;
+    int32_t               minTexelGatherOffset;
+    uint32_t              maxTexelGatherOffset;
+    float                 minInterpolationOffset;
+    float                 maxInterpolationOffset;
+    uint32_t              subPixelInterpolationOffsetBits;
+    uint32_t              maxFramebufferWidth;
+    uint32_t              maxFramebufferHeight;
+    uint32_t              maxFramebufferLayers;
+    VkSampleCountFlags    framebufferColorSampleCounts;
+    VkSampleCountFlags    framebufferDepthSampleCounts;
+    VkSampleCountFlags    framebufferStencilSampleCounts;
+    VkSampleCountFlags    framebufferNoAttachmentsSampleCounts;
+    uint32_t              maxColorAttachments;
+    VkSampleCountFlags    sampledImageColorSampleCounts;
+    VkSampleCountFlags    sampledImageIntegerSampleCounts;
+    VkSampleCountFlags    sampledImageDepthSampleCounts;
+    VkSampleCountFlags    sampledImageStencilSampleCounts;
+    VkSampleCountFlags    storageImageSampleCounts;
+    uint32_t              maxSampleMaskWords;
+    VkBool32              timestampComputeAndGraphics;
+    float                 timestampPeriod;
+    uint32_t              maxClipDistances;
+    uint32_t              maxCullDistances;
+    uint32_t              maxCombinedClipAndCullDistances;
+    uint32_t              discreteQueuePriorities;
+    float                 pointSizeRange[2];
+    float                 lineWidthRange[2];
+    float                 pointSizeGranularity;
+    float                 lineWidthGranularity;
+    VkBool32              strictLines;
+    VkBool32              standardSampleLocations;
+    VkDeviceSize          optimalBufferCopyOffsetAlignment;
+    VkDeviceSize          optimalBufferCopyRowPitchAlignment;
+    VkDeviceSize          nonCoherentAtomSize;
 } VkPhysicalDeviceLimits;
 
 typedef struct VkPhysicalDeviceProperties {
@@ -879,6 +853,47 @@ typedef uint32_t (*PFN_vkEnumerateDeviceExtensionProperties)
 typedef PFN_vkVoidFunction (*PFN_vkGetDeviceProcAddr)(VkDevice device,
                                                       const char *pName);
 
+typedef uint32_t (*PFN_vkCreateDescriptorSetLayout)
+    (VkDevice device, const VkDescriptorSetLayoutCreateInfo *pCreateInfo,
+     const VkAllocationCallbacks *pAllocator, VkDescriptorSetLayout *pSetLayout);
+
+typedef void (*PFN_vkDestroyDescriptorSetLayout)
+    (VkDevice device, VkDescriptorSetLayout descriptorSetLayout,
+     const VkAllocationCallbacks *pAllocator);
+
+typedef uint32_t (*PFN_vkCreateDescriptorPool)
+    (VkDevice device, const VkDescriptorPoolCreateInfo *pCreateInfo,
+     const VkAllocationCallbacks *pAllocator, VkDescriptorPool *pDescriptorPool);
+
+typedef void (*PFN_vkDestroyDescriptorPool)
+    (VkDevice device, VkDescriptorPool descriptorPool,
+     const VkAllocationCallbacks *pAllocator);
+
+typedef uint32_t (*PFN_vkAllocateDescriptorSets)
+    (VkDevice device, const VkDescriptorSetAllocateInfo *pAllocateInfo,
+     VkDescriptorSet *pDescriptorSets);
+
+typedef uint32_t (*PFN_vkFreeDescriptorSets)
+    (VkDevice device, VkDescriptorPool descriptorPool,
+     uint32_t descriptorSetCount, const VkDescriptorSet *pDescriptorSets);
+
+typedef void (*PFN_vkUpdateDescriptorSets)
+    (VkDevice device, uint32_t descriptorWriteCount,
+     const VkWriteDescriptorSet *pDescriptorWrites,
+     uint32_t descriptorCopyCount, const void *pDescriptorCopies);
+
+typedef void (*PFN_vkCmdCopyBuffer)
+    (VkCommandBuffer commandBuffer, VkBuffer srcBuffer, VkBuffer dstBuffer,
+     uint32_t regionCount, const VkBufferCopy *pRegions);
+
+typedef uint32_t (*PFN_vkFlushMappedMemoryRanges)
+    (VkDevice device, uint32_t memoryRangeCount,
+     const VkMappedMemoryRange *pMemoryRanges);
+
+typedef uint32_t (*PFN_vkInvalidateMappedMemoryRanges)
+    (VkDevice device, uint32_t memoryRangeCount,
+     const VkMappedMemoryRange *pMemoryRanges);
+
 typedef struct suda_vk_fn_table {
     PFN_vkGetInstanceProcAddr           vkGetInstanceProcAddr;
     PFN_vkEnumerateInstanceExtensionProperties vkEnumerateInstanceExtensionProperties;
@@ -931,6 +946,16 @@ typedef struct suda_vk_fn_table {
     PFN_vkEnumerateDeviceExtensionProperties
                                          vkEnumerateDeviceExtensionProperties;
     PFN_vkGetDeviceProcAddr              vkGetDeviceProcAddr;
+    PFN_vkCreateDescriptorSetLayout      vkCreateDescriptorSetLayout;
+    PFN_vkDestroyDescriptorSetLayout     vkDestroyDescriptorSetLayout;
+    PFN_vkCreateDescriptorPool           vkCreateDescriptorPool;
+    PFN_vkDestroyDescriptorPool          vkDestroyDescriptorPool;
+    PFN_vkAllocateDescriptorSets         vkAllocateDescriptorSets;
+    PFN_vkFreeDescriptorSets             vkFreeDescriptorSets;
+    PFN_vkUpdateDescriptorSets           vkUpdateDescriptorSets;
+    PFN_vkCmdCopyBuffer                  vkCmdCopyBuffer;
+    PFN_vkFlushMappedMemoryRanges        vkFlushMappedMemoryRanges;
+    PFN_vkInvalidateMappedMemoryRanges   vkInvalidateMappedMemoryRanges;
 } suda_vk_fn_table_t;
 
 /* Size guards — if any of these fail, Vulkan ABI struct layout is wrong and
@@ -948,6 +973,7 @@ _Static_assert(sizeof(VkPhysicalDeviceMemoryProperties) == 520,
                "VkPhysicalDeviceMemoryProperties must be 520 bytes");
 
 extern suda_vk_fn_table_t g_vk;
+extern uint32_t g_vk_compute_queue_family;
 
 #ifdef __cplusplus
 }

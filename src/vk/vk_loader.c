@@ -18,6 +18,9 @@
 /* Global function table, zero-initialized. */
 suda_vk_fn_table_t g_vk;
 
+/* Compute-capable queue family chosen at device creation. */
+uint32_t g_vk_compute_queue_family = 0;
+
 /* The loaded libvulkan handle. */
 static void *g_libvulkan_handle = NULL;
 
@@ -125,7 +128,7 @@ static suda_result_t suda_vk_create_instance(VkInstance *instance)
         .applicationVersion = 1,
         .pEngineName = "suda",
         .engineVersion = 1,
-        .apiVersion = VK_API_VERSION_1_0,
+        .apiVersion = VK_API_VERSION_1_1,
     };
 
     VkInstanceCreateInfo create_info = {
@@ -160,10 +163,37 @@ static suda_result_t suda_vk_create_instance(VkInstance *instance)
 /* Create a logical device and resolve device-level function pointers. */
 static suda_result_t suda_vk_create_device(VkPhysicalDevice pdev, VkDevice *dev)
 {
+    /* Pick a queue family that supports compute. */
+    uint32_t family_count = 0;
+    g_vk.vkGetPhysicalDeviceQueueFamilyProperties(pdev, &family_count, NULL);
+    if (family_count == 0) {
+        fprintf(stderr, "suda: no Vulkan queue families\n");
+        return SUDA_ERROR_INITIALIZATION_FAILED;
+    }
+    VkQueueFamilyProperties *families =
+        calloc(family_count, sizeof(VkQueueFamilyProperties));
+    if (!families)
+        return SUDA_ERROR_OUT_OF_MEMORY;
+    g_vk.vkGetPhysicalDeviceQueueFamilyProperties(pdev, &family_count, families);
+
+    uint32_t compute_family = UINT32_MAX;
+    for (uint32_t i = 0; i < family_count; i++) {
+        if (families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) {
+            compute_family = i;
+            break;
+        }
+    }
+    free(families);
+    if (compute_family == UINT32_MAX) {
+        fprintf(stderr, "suda: no compute-capable Vulkan queue family\n");
+        return SUDA_ERROR_NO_DEVICE;
+    }
+    g_vk_compute_queue_family = compute_family;
+
     float priority = 1.0f;
     VkDeviceQueueCreateInfo queue_create = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-        .queueFamilyIndex = 0,
+        .queueFamilyIndex = compute_family,
         .queueCount = 1,
         .pQueuePriorities = &priority,
     };
@@ -212,12 +242,23 @@ static suda_result_t suda_vk_create_device(VkPhysicalDevice pdev, VkDevice *dev)
     RESOLVE_DEV(*dev, vkQueueSubmit);
     RESOLVE_DEV(*dev, vkQueueWaitIdle);
     RESOLVE_DEV(*dev, vkDeviceWaitIdle);
+    RESOLVE_DEV(*dev, vkDestroyDevice);
     RESOLVE_DEV(*dev, vkCreateFence);
     RESOLVE_DEV(*dev, vkDestroyFence);
     RESOLVE_DEV(*dev, vkWaitForFences);
     RESOLVE_DEV(*dev, vkGetFenceStatus);
     RESOLVE_DEV(*dev, vkCreateSemaphore);
     RESOLVE_DEV(*dev, vkDestroySemaphore);
+    RESOLVE_DEV(*dev, vkCreateDescriptorSetLayout);
+    RESOLVE_DEV(*dev, vkDestroyDescriptorSetLayout);
+    RESOLVE_DEV(*dev, vkCreateDescriptorPool);
+    RESOLVE_DEV(*dev, vkDestroyDescriptorPool);
+    RESOLVE_DEV(*dev, vkAllocateDescriptorSets);
+    RESOLVE_DEV(*dev, vkFreeDescriptorSets);
+    RESOLVE_DEV(*dev, vkUpdateDescriptorSets);
+    RESOLVE_DEV(*dev, vkCmdCopyBuffer);
+    RESOLVE_DEV(*dev, vkFlushMappedMemoryRanges);
+    RESOLVE_DEV(*dev, vkInvalidateMappedMemoryRanges);
 
     return SUDA_SUCCESS;
 }

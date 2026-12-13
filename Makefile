@@ -3,9 +3,10 @@
 
 CC      ?= cc
 AR      ?= ar
-CFLAGS  := -std=c11 -Wall -Wextra -Werror -O2 -fPIC -Iinclude -Isrc -Wno-cast-function-type
+DEFAULT_GOAL := all
+CFLAGS  := -std=c11 -Wall -Wextra -Werror -O2 -fPIC -Iinclude -Isrc -Wno-cast-function-type -pthread -MMD -MP
 LDFLAGS :=
-LDLIBS  := -ldl -lm
+LDLIBS  := -ldl -lm -pthread
 
 PREFIX  ?= /usr/local
 LIBDIR  := $(PREFIX)/lib
@@ -20,9 +21,9 @@ SRCS         := $(ABI_SRCS) $(FATBIN_SRCS) $(PTX2SPV_SRCS) $(VK_SRCS)
 
 OBJS := $(SRCS:.c=.o)
 
-TEST_SRCS := tests/test_vector_add.c tests/test_vulkan_smoke.c tests/test_spirv_validation.c
+TEST_SRCS := tests/test_vector_add.c tests/test_vulkan_smoke.c tests/test_spirv_validation.c tests/test_saxpy.c tests/test_vector_mul.c tests/test_shared_reduction.c
 TEST_OBJS := $(TEST_SRCS:.c=.o)
-TEST_BINS := tests/test_vector_add tests/test_vulkan_smoke tests/test_spirv_validation
+TEST_BINS := tests/test_vector_add tests/test_vulkan_smoke tests/test_spirv_validation tests/test_saxpy tests/test_vector_mul tests/test_shared_reduction
 
 LIB_TARGET := libsuda.a
 SHARED_TARGET := libsuda.so
@@ -53,6 +54,15 @@ tests/test_vulkan_smoke: tests/test_vulkan_smoke.o $(LIB_TARGET)
 
 tests/test_spirv_validation: tests/test_spirv_validation.o $(LIB_TARGET)
 	$(CC) $(CFLAGS) -o $@ tests/test_spirv_validation.o -L. -lsuda $(LDLIBS)
+
+tests/test_saxpy: tests/test_saxpy.o $(LIB_TARGET)
+	$(CC) $(CFLAGS) -o $@ tests/test_saxpy.o -L. -lsuda $(LDLIBS)
+
+tests/test_vector_mul: tests/test_vector_mul.o $(LIB_TARGET)
+	$(CC) $(CFLAGS) -o $@ tests/test_vector_mul.o -L. -lsuda $(LDLIBS)
+
+tests/test_shared_reduction: tests/test_shared_reduction.o $(LIB_TARGET)
+	$(CC) $(CFLAGS) -o $@ tests/test_shared_reduction.o -L. -lsuda $(LDLIBS)
 
 test: $(TEST_BINS)
 	@set -e; \
@@ -97,3 +107,5 @@ help:
 	@echo ""
 	@echo "Note: libvulkan.so.1 is loaded at runtime via dlopen. No Vulkan"
 	@echo "headers or libraries are required at build time."
+
+-include $(OBJS:.o=.d) $(TEST_OBJS:.o=.d)
