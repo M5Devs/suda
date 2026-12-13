@@ -10,6 +10,8 @@
 
 #include "suda/abi.h"
 
+#include <pthread.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -50,12 +52,23 @@ typedef struct suda_shader_cache {
     size_t                    count;        /* occupied slots */
     size_t                    total_bytes;  /* total bytes stored */
     uint64_t                  tick;         /* monotonic LRU clock */
+    pthread_mutex_t           lock;         /* guards all fields above */
+    int                       lock_ready;   /* 1 once lock is initialized */
 } suda_shader_cache_t;
 
-/* Cache operations (implemented in src/vk/shader_cache.c). */
+/* Cache operations (implemented in src/vk/shader_cache.c).
+ *
+ * All operations are internally synchronized via the cache's pthread mutex.
+ * suda_shader_cache_init() must be called once before any other operation and
+ * suda_shader_cache_destroy() releases the mutex. */
+void  suda_shader_cache_init(suda_shader_cache_t *cache);
+void  suda_shader_cache_destroy(suda_shader_cache_t *cache);
 int   suda_shader_cache_lookup(suda_shader_cache_t *cache, uint64_t key,
                                uint32_t **spirv_out, size_t *bytes_out);
-void  suda_shader_cache_insert(suda_shader_cache_t *cache, uint64_t key,
+/* Insert a compiled shader. Entries larger than SUDA_SHADER_CACHE_MAX_BYTES are
+ * rejected (never cached) so a single oversized shader can never evict the
+ * whole cache — Zero-Bloat / Anti-SSD-Wear. Returns 1 if cached, 0 if skipped. */
+int   suda_shader_cache_insert(suda_shader_cache_t *cache, uint64_t key,
                                const uint32_t *spirv, size_t words);
 void  suda_shader_cache_evict_lru(suda_shader_cache_t *cache);
 void  suda_shader_cache_reset(suda_shader_cache_t *cache);

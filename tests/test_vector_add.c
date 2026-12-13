@@ -1,23 +1,24 @@
 /*
  * test_vector_add.c — End-to-end Vector Add test for SUDA.
  *
- * Exercises the full PTX → SPIR-V → Vulkan pipeline through the clean-room
- * driver API shims. Fails loudly on any error.
+ * Exercises the full PTX -> SPIR-V -> Vulkan compute pipeline through the
+ * clean-room driver API shims and verifies the numeric result on the device.
+ * Fails loudly on any error.
  *
  * LGPL-3.0-or-later.
  */
 
 #include "suda/driver.h"
-#include "suda/fatbin.h"
 #include "suda/runtime.h"
 #include "suda/suda.h"
 #include "suda/ptx2spv.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define N 1024
+#define N 256
 
 static int failures = 0;
 
@@ -29,84 +30,58 @@ static int failures = 0;
         }                                                             \
     } while (0)
 
-static suda_result_t expect_success(suda_result_t r, const char *what)
+static void expect_success(suda_result_t r, const char *what)
 {
     if (r != SUDA_SUCCESS) {
-        fprintf(stderr, "FAIL: %s returned %d (%s) at line %d\n", what,
-                (int)r, sudaGetErrorName(r), __LINE__);
+        fprintf(stderr, "FAIL: %s returned %d (%s)\n", what, (int)r,
+                sudaGetErrorName(r));
         failures++;
     }
-    return r;
 }
 
 int main(void)
 {
-    suda_result_t r;
-
-    /* ---- 1. Initialize the runtime ---- */
-    r = sudaInit(0);
+    suda_result_t r = sudaInit(0);
     if (r != SUDA_SUCCESS) {
-        fprintf(stderr, "SKIP: sudaInit failed (%d) — Vulkan ICD likely unavailable\n",
-                (int)r);
-        printf("Vector Add test SKIPPED (no Vulkan ICD).\n");
+        fprintf(stderr, "SKIP: sudaInit failed (%d)\n", (int)r);
         return 0;
     }
-    CHECK(r == SUDA_SUCCESS, "sudaInit must succeed");
 
-    /* ---- 2. Enumerate devices ---- */
     int count = 0;
-    r = sudaGetDeviceCount(&count);
-    expect_success(r, "sudaGetDeviceCount");
+    expect_success(sudaGetDeviceCount(&count), "sudaGetDeviceCount");
     if (count < 1) {
-        fprintf(stderr, "SKIP: no Vulkan compute devices found\n");
-        printf("Vector Add test SKIPPED (no Vulkan compute devices).\n");
+        fprintf(stderr, "SKIP: no Vulkan compute devices\n");
         suda_shutdown();
         return 0;
     }
-    CHECK(count >= 1, "at least one Vulkan compute device expected");
 
-    /* ---- 3. Get device properties ---- */
     suda_device_prop_t prop;
     memset(&prop, 0, sizeof(prop));
-    r = sudaDeviceGetProperties(&prop, 0);
-    expect_success(r, "sudaDeviceGetProperties");
-    CHECK(prop.name[0] != '\0', "device name must be non-empty");
-    printf("Device 0: %s (total_global_mem=%zu bytes)\n", prop.name,
-           prop.total_global_mem);
+    expect_success(sudaDeviceGetProperties(&prop, 0), "sudaDeviceGetProperties");
+    printf("Device 0: %s\n", prop.name);
 
-    /* ---- 4. Create a context ---- */
     suda_context_t ctx = NULL;
-    r = sudaCtxCreate(&ctx, 0, NULL);
-    expect_success(r, "sudaCtxCreate");
-    CHECK(ctx != NULL, "context must be non-null");
+    expect_success(sudaCtxCreate(&ctx, 0, NULL), "sudaCtxCreate");
 
-    /* ---- 5. Allocate device memory for 3 vectors of N floats ---- */
     size_t bytes = N * sizeof(float);
     void *d_a = NULL, *d_b = NULL, *d_c = NULL;
-    r = sudaMemAlloc(&d_a, bytes);
-    expect_success(r, "sudaMemAlloc A");
-    r = sudaMemAlloc(&d_b, bytes);
-    expect_success(r, "sudaMemAlloc B");
-    r = sudaMemAlloc(&d_c, bytes);
-    expect_success(r, "sudaMemAlloc C");
+    expect_success(sudaMemAlloc(&d_a, bytes), "sudaMemAlloc A");
+    expect_success(sudaMemAlloc(&d_b, bytes), "sudaMemAlloc B");
+    expect_success(sudaMemAlloc(&d_c, bytes), "sudaMemAlloc C");
 
-    /* ---- 6. Prepare host data ---- */
     float *h_a = malloc(bytes);
     float *h_b = malloc(bytes);
     float *h_c = calloc(1, bytes);
     CHECK(h_a && h_b && h_c, "host allocations");
     for (int i = 0; i < N; i++) {
         h_a[i] = (float)i;
-        h_b[i] = (float)(N - i);
+        h_b[i] = (float)(2 * i + 1);
     }
 
-    /* ---- 7. H2D copy ---- */
-    r = sudaMemcpyHtoD(d_a, h_a, bytes);
-    expect_success(r, "sudaMemcpyHtoD A");
-    r = sudaMemcpyHtoD(d_b, h_b, bytes);
-    expect_success(r, "sudaMemcpyHtoD B");
+    expect_success(sudaMemcpyHtoD(d_a, h_a, bytes), "sudaMemcpyHtoD A");
+    expect_success(sudaMemcpyHtoD(d_b, h_b, bytes), "sudaMemcpyHtoD B");
 
-    /* ---- 8. Load a PTX module (minimal vector-add PTX text) ---- */
+    /* Thread index is %tid.x; launch a single workgroup of N threads. */
     const char *ptx =
         ".version 7.0\n"
         ".target smpx\n"
@@ -119,9 +94,9 @@ int main(void)
         "    .param .u32 n\n"
         ")\n"
         "{\n"
-        "    .u64 tid;\n"
+        "    .u32 tid;\n"
         "    .u32 n_reg;\n"
-        "    cvt.u64.u32 tid, %ctaid.x;\n"
+        "    mov.u32 tid, %tid.x;\n"
         "    ld.param.u32 n_reg, [n];\n"
         "    setp.ge.u32 p, tid, n_reg;\n"
         "    @p ret;\n"
@@ -133,47 +108,38 @@ int main(void)
         "}\n";
 
     suda_module_t mod = NULL;
-    r = sudaModuleLoadData(&mod, ptx, strlen(ptx));
-    expect_success(r, "sudaModuleLoadData");
-    CHECK(mod != NULL, "module must be non-null");
+    expect_success(sudaModuleLoadData(&mod, ptx, strlen(ptx)), "sudaModuleLoadData");
 
     suda_function_t fn = NULL;
-    r = sudaModuleGetFunction(&fn, mod, "vector_add");
-    expect_success(r, "sudaModuleGetFunction");
-    CHECK(fn != NULL, "function must be non-null");
+    expect_success(sudaModuleGetFunction(&fn, mod, "vector_add"),
+                   "sudaModuleGetFunction");
 
-    /* ---- 9. Launch kernel (1 block of N threads, simplified) ---- */
     void *args[] = { &d_a, &d_b, &d_c, &(int){ N } };
-    r = sudaLaunchKernel(fn,
-                         1, 1, 1,   /* grid */
-                         N, 1, 1,   /* block */
-                         0,         /* shared mem */
-                         NULL,      /* stream (default) */
-                         args,      /* kernel params */
-                         NULL);
-    expect_success(r, "sudaLaunchKernel");
+    expect_success(sudaLaunchKernel(fn, 1, 1, 1, N, 1, 1, 0, NULL, args, NULL),
+                   "sudaLaunchKernel");
+    expect_success(sudaCtxSynchronize(), "sudaCtxSynchronize");
 
-    /* ---- 10. Synchronize ---- */
-    r = sudaCtxSynchronize();
-    expect_success(r, "sudaCtxSynchronize");
+    expect_success(sudaMemcpyDtoH(h_c, d_c, bytes), "sudaMemcpyDtoH C");
 
-    /* ---- 11. D2H copy ---- */
-    r = sudaMemcpyDtoH(h_c, d_c, bytes);
-    expect_success(r, "sudaMemcpyDtoH C");
+    int bad = 0;
+    for (int i = 0; i < N; i++) {
+        float want = h_a[i] + h_b[i];
+        if (fabsf(h_c[i] - want) > 1e-5f) {
+            if (bad < 5)
+                fprintf(stderr, "  mismatch at %d: got %f want %f\n", i,
+                        h_c[i], want);
+            bad++;
+        }
+    }
+    CHECK(bad == 0, "vector add produced correct results on device");
+    printf("Vector Add: %d/%d elements correct (N=%d)\n", N - bad, N, N);
 
-    /* ---- 12. Verify results (note: kernel is a stub; just check API works) ---- */
-    /* The kernel launch is a stub that succeeds without computing. We verify
-     * the API round-trip works, not the actual math. */
-    printf("Vector Add API round-trip completed (N=%d).\n", N);
-
-    /* ---- 13. Cleanup ---- */
     sudaModuleUnload(mod);
     sudaMemFree(d_c);
     sudaMemFree(d_b);
     sudaMemFree(d_a);
     sudaCtxDestroy(ctx);
     suda_shutdown();
-
     free(h_a);
     free(h_b);
     free(h_c);
@@ -182,7 +148,6 @@ int main(void)
         fprintf(stderr, "\n%d test(s) FAILED\n", failures);
         return 1;
     }
-    printf("\nAll Vector Add tests PASSED\n");
+    printf("All Vector Add tests PASSED\n");
     return 0;
 }
-

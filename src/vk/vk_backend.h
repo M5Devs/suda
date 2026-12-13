@@ -49,6 +49,9 @@ suda_result_t suda_vk_device_count(int *count);
 /* Fill device handle by ordinal. */
 suda_result_t suda_vk_device_get(suda_device_t *device, int ordinal);
 
+/* Return the default device handle (ordinal 0). */
+suda_result_t suda_vk_device_get_default(suda_device_t *device);
+
 /* Fill device properties. */
 suda_result_t suda_vk_device_properties(suda_device_prop_t *prop,
                                         suda_device_t device);
