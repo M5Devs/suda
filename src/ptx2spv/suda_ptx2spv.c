@@ -29,6 +29,8 @@
 
 enum {
     OP_EXT_INST_IMPORT = 11, OP_EXT_INST = 12, OP_FDIV = 136,
+    OP_CONVERT_FTO_U = 109, OP_CONVERT_FTO_S = 110,
+    OP_CONVERT_STO_F = 111, OP_CONVERT_UTO_F = 112,
     OP_CAPABILITY = 17, OP_MEMORY_MODEL = 14, OP_ENTRY_POINT = 15,
     OP_EXECUTION_MODE = 16,
     OP_DECORATE = 71, OP_MEMBER_DECORATE = 72,
@@ -275,7 +277,8 @@ typedef enum {
     OPK_LD_PARAM, OPK_MOV, OPK_SETP, OPK_ADD, OPK_SUB, OPK_MUL, OPK_FMA,
     OPK_IADD, OPK_ISUB, OPK_IMUL, OPK_IMAD, OPK_MUL_WIDE, OPK_CVTA,
     OPK_BAR, OPK_RET, OPK_BRA, OPK_LABEL,
-    OPK_BITOP, OPK_PREDOP, OPK_ATOM_ADD, OPK_UNARY_F, OPK_BINARY_F, OPK_FDIV
+    OPK_BITOP, OPK_PREDOP, OPK_ATOM_ADD, OPK_UNARY_F, OPK_BINARY_F, OPK_FDIV,
+    OPK_I2F, OPK_F2I
 } ptx_opkind_t;
 
 /* Sub-word load kind stored in ptx_instr.cmp (0 = full 32-bit word). */
@@ -772,6 +775,15 @@ static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
             in->src[0] = ptx_resolve_src(pg, tok[lb + 1]);
             in->src_count = 1;
         }
+        produced = 1;
+    } else if (strncmp(mn, "cvt.", 4) == 0 &&
+               (strstr(mn, "f32.s32") || strstr(mn, "f32.u32") ||
+                strstr(mn, "s32.f32") || strstr(mn, "u32.f32"))) {
+        int to_float = (strstr(mn, "f32.s32") || strstr(mn, "f32.u32"));
+        in->kind = to_float ? OPK_I2F : OPK_F2I;
+        in->signed_op = (strstr(mn, "s32") != NULL);
+        if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], to_float ? RT_F32 : RT_I32);
+        if (n >= 3) { in->src[0] = ptx_resolve_src(pg, tok[2]); in->src_count = 1; }
         produced = 1;
     } else if (strncmp(mn, "mov.", 4) == 0 || strncmp(mn, "cvt.", 4) == 0) {
         in->kind = OPK_MOV;
@@ -1751,6 +1763,22 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
         uint32_t b = sw_src_float(w, &in->src[1]);
         uint32_t res = sw_id(w);
         sw_emit4(w, OP_FDIV, w->id_float, res, a, b);
+        sw_set_dst(w, in->dst_reg, res);
+        break;
+    }
+    case OPK_I2F: {
+        uint32_t a = sw_src_uint(w, &in->src[0]);
+        uint32_t res = sw_id(w);
+        sw_emit3(w, in->signed_op ? OP_CONVERT_STO_F : OP_CONVERT_UTO_F,
+                 w->id_float, res, a);
+        sw_set_dst(w, in->dst_reg, res);
+        break;
+    }
+    case OPK_F2I: {
+        uint32_t a = sw_src_float(w, &in->src[0]);
+        uint32_t res = sw_id(w);
+        sw_emit3(w, in->signed_op ? OP_CONVERT_FTO_S : OP_CONVERT_FTO_U,
+                 w->id_uint, res, a);
         sw_set_dst(w, in->dst_reg, res);
         break;
     }
