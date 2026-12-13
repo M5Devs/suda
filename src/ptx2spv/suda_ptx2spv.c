@@ -818,6 +818,11 @@ static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
         if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], RT_I64);
         if (n >= 3) { in->src[0] = ptx_resolve_src(pg, tok[2]); in->src_count = 1; }
         produced = 1;
+    } else if (strcmp(mn, "bra") == 0 || strcmp(mn, "bra.uni") == 0) {
+        in->kind = OPK_BRA;
+        if (n >= 2)
+            snprintf(in->label_name, sizeof(in->label_name), "%s", tok[1]);
+        produced = 1;
     }
 
     if (produced)
@@ -896,7 +901,19 @@ static suda_result_t ptx_parse_program(const char *ptx, const char *entry,
 
         if (strcmp(t, ";") == 0 || strcmp(t, "{") == 0) {
             if (stmt_n > 0) {
-                if (ptx_is_type_token(stmt[0])) {
+                int tlen = (int)strlen(stmt[0]);
+                if (stmt_n == 1 && tlen > 1 && stmt[0][tlen - 1] == ':') {
+                    if (pg->inst_count < MAX_INSTRS) {
+                        ptx_instr_t *li = &pg->insts[pg->inst_count];
+                        memset(li, 0, sizeof(*li));
+                        li->kind = OPK_LABEL;
+                        li->dst_reg = -1;
+                        li->label = -1;
+                        snprintf(li->label_name, sizeof(li->label_name),
+                                 "%.*s", tlen - 1, stmt[0]);
+                        pg->inst_count++;
+                    }
+                } else if (ptx_is_type_token(stmt[0])) {
                     if (stmt_n >= 2)
                         ptx_reg_get(pg, stmt[1], ptx_type_from_str(stmt[0]));
                 } else if (strcmp(stmt[0], ".reg") == 0) {
@@ -911,6 +928,24 @@ static suda_result_t ptx_parse_program(const char *ptx, const char *entry,
             }
             i++;
             continue;
+        }
+
+        if (stmt_n == 0) {
+            int tl = (int)strlen(t);
+            if (tl > 1 && t[tl - 1] == ':') {
+                if (pg->inst_count < MAX_INSTRS) {
+                    ptx_instr_t *li = &pg->insts[pg->inst_count];
+                    memset(li, 0, sizeof(*li));
+                    li->kind = OPK_LABEL;
+                    li->dst_reg = -1;
+                    li->label = -1;
+                    snprintf(li->label_name, sizeof(li->label_name),
+                             "%.*s", tl - 1, t);
+                    pg->inst_count++;
+                }
+                i++;
+                continue;
+            }
         }
 
         if (t[0] == '@' && stmt_n == 0) {
@@ -928,6 +963,21 @@ static suda_result_t ptx_parse_program(const char *ptx, const char *entry,
         if (stmt_n < 64)
             stmt[stmt_n++] = lx.tokens[i].text;
         i++;
+    }
+
+    /* Resolve bra targets to label instruction indices. */
+    for (int a = 0; a < pg->inst_count; a++) {
+        if (pg->insts[a].kind != OPK_BRA)
+            continue;
+        pg->insts[a].label = -1;
+        for (int b = 0; b < pg->inst_count; b++) {
+            if (pg->insts[b].kind == OPK_LABEL &&
+                strcmp(pg->insts[b].label_name,
+                       pg->insts[a].label_name) == 0) {
+                pg->insts[a].label = b;
+                break;
+            }
+        }
     }
 
     ptx_lexer_free(&lx);
@@ -1591,21 +1641,154 @@ static void sw_emit_guarded(sw_t *w, int pred, int invert,
     w->cur_block = merge;
 }
 
-static void sw_emit_body(sw_t *w)
+static uint32_t sw_reg_type_id(sw_t *w, int type)
+{
+    switch (type) {
+    case RT_F32:  return w->id_float;
+    case RT_PRED: return w->id_bool;
+    case RT_I64:  return w->id_u64;
+    default:      return w->id_uint;
+    }
+}
+
+static void sw_emit_seq(sw_t *w, int from, int to);
+static int  sw_emit_loop(sw_t *w, int hdr, int back, int to);
+
+static int sw_find_back_edge(ptx_program_t *pg, int hdr, int to)
+{
+    for (int i = hdr + 1; i < to; i++)
+        if (pg->insts[i].kind == OPK_BRA && pg->insts[i].label == hdr)
+            return i;
+    return -1;
+}
+
+/* Emit a natural loop: header `hdr`, back edge at `back`, exit branch (if any)
+ * inside the header region.  Loop-carried registers get an OpPhi at the header
+ * and are patched with the value produced by the body. */
+static int sw_emit_loop(sw_t *w, int hdr, int back, int to)
+{
+    (void)to;
+    ptx_program_t *pg = w->pg;
+    int exit_bra = -1, exit_label = -1;
+    for (int i = hdr + 1; i < back; i++) {
+        ptx_instr_t *in = &pg->insts[i];
+        if (in->kind == OPK_BRA && in->pred_reg >= 0 && in->label > back) {
+            exit_bra = i;
+            exit_label = in->label;
+            break;
+        }
+    }
+    int hdr_end = (exit_bra >= 0) ? exit_bra : back;
+
+    /* Loop-carried registers: written in the body and read anywhere in the
+     * loop (including address expressions), with a defined pre-loop value. */
+    int written[MAX_REGS] = {0}, readset[MAX_REGS] = {0};
+    for (int i = hdr_end + 1; i < back; i++)
+        if (pg->insts[i].dst_reg >= 0)
+            written[pg->insts[i].dst_reg] = 1;
+    for (int i = hdr + 1; i < back; i++) {
+        ptx_instr_t *in = &pg->insts[i];
+        for (int s = 0; s < in->src_count; s++)
+            if (in->src[s].kind == SK_REG) {
+                int ri = ptx_reg_find(pg, in->src[s].name);
+                if (ri >= 0) readset[ri] = 1;
+            }
+        for (int e = 0; e < in->addr.expr.n; e++)
+            if (in->addr.expr.items[e].kind == EX_LEAF_REG)
+                readset[in->addr.expr.items[e].reg] = 1;
+    }
+
+    uint32_t pre = w->cur_block;
+    uint32_t h_b = sw_id(w), b_b = sw_id(w), x_b = sw_id(w), c_b = sw_id(w);
+
+    sw_emit(w, OP_BRANCH, 1, &h_b);
+    sw_emit(w, OP_LABEL, 1, &h_b);
+    w->cur_block = h_b;
+
+    int carried[MAX_REGS], ncarried = 0;
+    int patch_val[MAX_REGS], patch_par[MAX_REGS];
+    uint32_t phi_id[MAX_REGS];
+
+    for (int r = 0; r < pg->reg_count; r++) {
+        if (!written[r] || !readset[r] || pg->regs[r].id == 0)
+            continue;
+        uint32_t init = pg->regs[r].id;
+        uint32_t phi = sw_id(w);
+        uint32_t o[6] = { sw_reg_type_id(w, pg->regs[r].type), phi,
+                          init, pre, 0, 0 };
+        sw_emit(w, OP_PHI, 6, o);
+        carried[ncarried] = r;
+        phi_id[ncarried] = phi;
+        patch_val[ncarried] = (int)w->bin.count - 2;
+        patch_par[ncarried] = (int)w->bin.count - 1;
+        ncarried++;
+        pg->regs[r].id = phi;
+    }
+
+    for (int i = hdr + 1; i < hdr_end; i++) {
+        if (pg->insts[i].kind == OPK_LABEL)
+            continue;
+        sw_emit_instr(w, &pg->insts[i]);
+    }
+
+    sw_emit3(w, OP_LOOP_MERGE, x_b, c_b, 0);
+    if (exit_bra >= 0) {
+        ptx_instr_t *eb = &pg->insts[exit_bra];
+        uint32_t cond = (eb->pred_reg >= 0) ? pg->regs[eb->pred_reg].id : 0;
+        if (eb->pred_invert)
+            sw_emit3(w, OP_BRANCH_CONDITIONAL, cond, b_b, x_b);
+        else
+            sw_emit3(w, OP_BRANCH_CONDITIONAL, cond, x_b, b_b);
+    } else {
+        sw_emit(w, OP_BRANCH, 1, &b_b);
+    }
+
+    sw_emit(w, OP_LABEL, 1, &b_b);
+    w->cur_block = b_b;
+
+    sw_emit_seq(w, hdr_end + 1, back);
+    if (!w->terminated)
+        sw_emit(w, OP_BRANCH, 1, &c_b);
+
+    sw_emit(w, OP_LABEL, 1, &c_b);
+    sw_emit(w, OP_BRANCH, 1, &h_b);
+
+    sw_emit(w, OP_LABEL, 1, &x_b);
+    w->cur_block = x_b;
+
+    for (int k = 0; k < ncarried; k++) {
+        int r = carried[k];
+        w->bin.words[patch_val[k]] = pg->regs[r].id;
+        w->bin.words[patch_par[k]] = c_b;
+        pg->regs[r].id = phi_id[k];
+    }
+
+    return (exit_label >= 0) ? exit_label + 1 : back + 1;
+}
+
+static void sw_emit_seq(sw_t *w, int from, int to)
 {
     ptx_program_t *pg = w->pg;
-    int i = 0;
-    while (i < pg->inst_count) {
+    int i = from;
+    while (i < to) {
         ptx_instr_t *in = &pg->insts[i];
 
-        if (in->pred_reg >= 0) {
+        if (in->kind == OPK_LABEL) {
+            int back = sw_find_back_edge(pg, i, to);
+            if (back >= 0) {
+                i = sw_emit_loop(w, i, back, to);
+                continue;
+            }
+            i++;
+            continue;
+        }
+
+        if (in->pred_reg >= 0 && in->kind != OPK_BRA) {
             int j = i + 1;
-            while (j < pg->inst_count &&
-                   pg->insts[j].pred_reg == in->pred_reg &&
-                   pg->insts[j].pred_invert == in->pred_invert)
+            while (j < to && pg->insts[j].pred_reg == in->pred_reg &&
+                   pg->insts[j].pred_invert == in->pred_invert &&
+                   pg->insts[j].kind != OPK_BRA)
                 j++;
-            /* A lone predicated `ret` collapses to a guarded return; a run of
-             * other instructions is emitted as one selection block. */
             sw_emit_guarded(w, in->pred_reg, in->pred_invert, i, j);
             i = j;
             continue;
@@ -1618,9 +1801,19 @@ static void sw_emit_body(sw_t *w)
             continue;
         }
 
+        if (in->kind == OPK_BRA) {
+            i++;
+            continue;
+        }
+
         sw_emit_instr(w, in);
         i++;
     }
+}
+
+static void sw_emit_body(sw_t *w)
+{
+    sw_emit_seq(w, 0, w->pg->inst_count);
 }
 
 /* =========================================================================

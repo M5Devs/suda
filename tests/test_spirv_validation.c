@@ -52,6 +52,26 @@ static const char *k_mul =
     " ld.global.f32 %f1, [a + tid*4];\n ld.global.f32 %f2, [b + tid*4];\n"
     " mul.f32 %f3, %f1, %f2;\n st.global.f32 [c + tid*4], %f3;\n ret;\n}\n";
 
+static const char *k_multi =
+    ".version 7.0\n.target smpx\n.address_size 64\n"
+    ".entry multi_block(.param .u64 a, .param .u64 b, .param .u64 c, .param .u32 n)\n"
+    "{\n .u32 tid; .u32 cx; .u32 cy; .u32 nx; .u32 ntid; .u32 nr; .u32 lin; .u32 gid;\n"
+    " mov.u32 tid, %tid.x;\n mov.u32 cx, %ctaid.x;\n mov.u32 cy, %ctaid.y;\n"
+    " mov.u32 nx, %nctaid.x;\n mov.u32 ntid, %ntid.x;\n ld.param.u32 nr, [n];\n"
+    " mad.lo.s32 lin, cy, nx, cx;\n mad.lo.s32 gid, lin, ntid, tid;\n"
+    " setp.ge.u32 p, gid, nr;\n @p ret;\n"
+    " ld.global.f32 %f1, [a + gid*4];\n ld.global.f32 %f2, [b + gid*4];\n"
+    " add.f32 %f3, %f1, %f2;\n st.global.f32 [c + gid*4], %f3;\n ret;\n}\n";
+
+static const char *k_loop =
+    ".version 7.0\n.target smpx\n.address_size 64\n"
+    ".entry loop_sum(.param .u32 n, .param .u64 out)\n"
+    "{\n .u32 i; .u32 sum; .u32 n_reg;\n"
+    " ld.param.u32 n_reg, [n];\n mov.u32 i, 0;\n mov.u32 sum, 0;\n"
+    "$L:\n setp.ge.u32 p, i, n_reg;\n @p bra $END;\n"
+    " add.u32 sum, sum, i;\n add.u32 i, i, 1;\n bra $L;\n"
+    "$END:\n st.global.u32 [out], sum;\n ret;\n}\n";
+
 static const char *k_reduce =
     ".version 7.0\n.target smpx\n.address_size 64\n"
     ".shared .f32 smem[256];\n"
@@ -147,6 +167,8 @@ int main(void)
         { "saxpy",      k_saxpy },
         { "vector_mul", k_mul },
         { "reduction",  k_reduce },
+        { "multi_block", k_multi },
+        { "loop",       k_loop },
     };
     const size_t nk = sizeof(kernels) / sizeof(kernels[0]);
 
