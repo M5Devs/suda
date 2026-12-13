@@ -45,11 +45,19 @@ treated as errors.
 make test
 ```
 
-This builds and runs:
+This builds and runs 13 tests:
 
 * `tests/test_vector_add` — end-to-end PTX → SPIR-V → Vulkan Vector Add.
 * `tests/test_vulkan_smoke` — Vulkan device-enumeration smoke test.
-* `tests/test_spirv_validation` — validates SPIR-V output with `spirv-val`.
+* `tests/test_spirv_validation` — validates every emitted SPIR-V with `spirv-val`.
+* `tests/test_saxpy`, `test_vector_mul`, `test_shared_reduction`,
+  `test_multi_block`, `test_loop`, `test_sgemm_tiled` — compute correctness.
+* `tests/test_nvcc_style` — hand-written nvcc-shaped PTX round-trip.
+* `tests/test_control` — bitwise/predicate ops, full if-else, and a
+  loop-carried pointer-stepping sum.
+* `tests/test_histogram` — 256-bin histogram via `atom.global.add.u32`, exact.
+* `tests/test_bandwidth` — 16/32 MiB H2D→kernel→D2H bandwidth + bounded
+  shader-cache stress.
 
 ## Project Structure
 
@@ -60,7 +68,8 @@ src/fatbin/       ELF / Fatbin parser & PTX extractor
 src/ptx2spv/      Pure C11 PTX parser + direct SPIR-V uint32 binary emitter
 src/vk/           Vulkan Compute backend (device enum, VRAM, bounded cache)
 tests/            Vector Add, SAXPY, reduction, multi-block 2D, loops, tiled
-                  SGEMM + SPIR-V validation + Vulkan smoke test
+                  SGEMM, control flow, histogram, bandwidth/cache + SPIR-V
+                  validation + Vulkan smoke test
 ```
 
 ## Engineering Rules (AGENTS.md)
@@ -103,15 +112,34 @@ The PTX→SPIR-V emitter now lowers real control flow and 2D indexing:
   `float` bit pattern.
 - **2D tiled SGEMM** — a 16×16 shared-memory tiled kernel (`.shared` tiles,
   `bar.sync`, k-loop, `fma.f32`) computes `C = A*B` and matches a host reference.
+- **Bitwise & predicate ops** — `and/or/xor/shl/shr.(u|s)32/64` and
+  `and/or/xor/not.pred` lower to `OpBitwise*`, `OpShift*`, and `OpLogical*`.
+- **Full structured if-else** — a `then` arm that ends with a forward `bra`
+  past an `else` arm becomes `OpSelectionMerge` + `OpBranchConditional`, with
+  `OpPhi` for registers merged across the arms. Early-exit if-guards get phis
+  too, so body-written values stay dominance-correct.
+- **Bottom-tested loops & pointer stepping** — a `@p bra header` back edge
+  becomes the continue-block condition, and 64-bit pointer registers carry
+  their provenance byte-offset through a parallel `OpPhi`, so nvcc's
+  `add.s64 %rd,%rd,4` stepping survives iterations.
+- **Atomics** — `atom.global.add.u32/s32` → `OpAtomicIAdd` (Device scope,
+  Relaxed); `atom.shared.add` uses Workgroup scope. `red.*.add` accepted too.
+- **Memory-bandwidth & cache stress** — `tests/test_bandwidth.c` measures
+  H2D→kernel→D2H GB/s over 16/32 MiB and hammers the bounded shader cache,
+  asserting it never exceeds `SUDA_SHADER_CACHE_MAX_BYTES` with exact
+  accounting (zero leaks).
 
 Every emitted kernel (vector add, SAXPY, vector mul, reduction, multi-block,
-loop, SGEMM, nvcc-style SAXPY) is validated with `spirv-val`.
+loop, SGEMM, nvcc-style SAXPY, control, psum, histogram, scale) is validated
+with `spirv-val`.
 `tests/test_nvcc_style.c` locks in the `nvcc --ptx` surface: `.visible .entry`,
 register-array declarations (`.reg .b32 %r<6>;`), `ld.param.u64` into a pointer
 register followed by `cvta.to.global`, an early-exit `@%p bra $L`, and
-`fma.rn.f32`. A live `nvcc --ptx` round-trip (CUDA 13.0, `sm_75`) was verified
-on a Colab Tesla T4: the nvcc-generated SAXPY PTX is fed straight to `suda` and
-computes correct results. `nvcc` is not required by the build or CI.
+`fma.rn.f32`. Live `nvcc --ptx` round-trips (CUDA 13.0, `sm_75`) were verified
+on a Colab Tesla T4: nvcc-generated SAXPY and a clean-room 64×64×48 SGEMM
+(`or.pred`, forward `bra`, unrolled k-loop with pointer stepping) run straight
+through `suda` and match the CPU reference (SGEMM max|err| = 0). `nvcc` is not
+required by the build or CI.
 
 ## License
 
