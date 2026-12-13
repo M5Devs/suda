@@ -319,46 +319,165 @@ static suda_result_t suda_fatbin_scan_sections(const void *data, size_t size,
     }
 }
 
+/* ---- Fatbin container (0xBA55ED50) and registration wrapper ---- */
+
+#define SUDA_FATBIN_MAGIC          0xBA55ED50u
+#define SUDA_FATBIN_WRAPPER_MAGIC  0x466243B1u
+#define SUDA_ZSTD_FRAME_MAGIC      0xFD2FB528u  /* bytes 28 b5 2f fd, LE */
+
+/* Does this buffer start with PTX text (ignoring leading whitespace)? */
+static int suda_fatbin_looks_like_ptx(const unsigned char *p, size_t n)
+{
+    size_t i = 0;
+    while (i < n && (p[i] == '\n' || p[i] == '\r' || p[i] == '\t' ||
+                     p[i] == ' '))
+        i++;
+    if (n - i < 8)
+        return 0;
+    return memcmp(p + i, ".version", 8) == 0 ||
+           memcmp(p + i, ".target", 7) == 0;
+}
+
+/* Append one PTX blob (trailing NUL padding trimmed). */
+static suda_result_t suda_fatbin_add_ptx(suda_fatbin_t *out,
+                                         const unsigned char *p, size_t n)
+{
+    while (n > 0 && p[n - 1] == '\0')
+        n--;
+    if (n == 0)
+        return SUDA_SUCCESS;
+    size_t k = out->num_entries;
+    char **ne = realloc(out->ptx_entries, (k + 1) * sizeof(char *));
+    if (!ne)
+        return SUDA_ERROR_OUT_OF_MEMORY;
+    out->ptx_entries = ne;
+    size_t *ns = realloc(out->ptx_sizes, (k + 1) * sizeof(size_t));
+    if (!ns)
+        return SUDA_ERROR_OUT_OF_MEMORY;
+    out->ptx_sizes = ns;
+    char *copy = malloc(n + 1);
+    if (!copy)
+        return SUDA_ERROR_OUT_OF_MEMORY;
+    memcpy(copy, p, n);
+    copy[n] = '\0';
+    out->ptx_entries[k] = copy;
+    out->ptx_sizes[k] = n + 1;
+    out->num_entries = k + 1;
+    return SUDA_SUCCESS;
+}
+
+/* Walk a 0xBA55ED50 container, extracting uncompressed PTX entries.
+ *
+ * Header (LE): magic u32, version u16, header_size u16, fatbin_size u64, where
+ * fatbin_size is the size of the entries region that follows the header.  nvcc
+ * emits a leading header with fatbin_size == 0, so zero-sized headers are
+ * skipped.  Each entry: type u16, version u16, entry_header_size u32,
+ * padded_payload u32, unknown u32, payload_size u32, ...; the payload starts at
+ * entry + entry_header_size.  type 1 is PTX.  Uncompressed PTX reports
+ * payload_size == 0 and is padded with NULs; compressed PTX starts with the
+ * zstd frame magic and is not extracted here (build with
+ * -Xfatbin -compress=false to embed plain PTX). */
+static suda_result_t suda_fatbin_scan_container(const unsigned char *d,
+                                                size_t size,
+                                                suda_fatbin_t *out)
+{
+    size_t pos = 0;
+    int saw_magic = 0;
+    while (pos + 16 <= size) {
+        if (suda_rd32(d + pos, 1) != SUDA_FATBIN_MAGIC)
+            break;
+        saw_magic = 1;
+        uint16_t hsz = (uint16_t)(d[pos + 6] | ((uint16_t)d[pos + 7] << 8));
+        uint64_t fsz = suda_rd64(d + pos + 8, 1);
+        if (hsz < 16 || pos + hsz > size)
+            break;
+        size_t end = pos + hsz + (size_t)fsz;
+        if (end > size)
+            end = size;
+        if (fsz != 0) {
+            size_t ep = pos + hsz;
+            while (ep + 24 <= end) {
+                uint16_t type = (uint16_t)(d[ep] | ((uint16_t)d[ep + 1] << 8));
+                uint32_t ehs = suda_rd32(d + ep + 4, 1);
+                uint32_t pad = suda_rd32(d + ep + 8, 1);
+                uint32_t psz = suda_rd32(d + ep + 16, 1);
+                if (ehs < 24 || ep + ehs > size)
+                    break;
+                size_t avail = size - (ep + ehs);
+                size_t plen = psz ? psz : pad;
+                if (plen > avail)
+                    plen = avail;
+                if (type == 1 && plen >= 4) {
+                    const unsigned char *pay = d + ep + ehs;
+                    if (suda_rd32(pay, 1) != SUDA_ZSTD_FRAME_MAGIC &&
+                        suda_fatbin_looks_like_ptx(pay, plen)) {
+                        suda_result_t r = suda_fatbin_add_ptx(out, pay, plen);
+                        if (r != SUDA_SUCCESS)
+                            return r;
+                    }
+                }
+                size_t step = (size_t)ehs + (pad ? pad : psz);
+                if (step == 0 || ep + step > size)
+                    break;
+                ep += step;
+            }
+        }
+        pos = end;
+        if (out->num_entries > 0)
+            break;
+    }
+    if (!saw_magic)
+        return SUDA_ERROR_INVALID_IMAGE;
+    out->is_fatbin = 1;
+    if (out->num_entries == 0)
+        return SUDA_ERROR_INVALID_IMAGE;
+    return SUDA_SUCCESS;
+}
+
 /* ---- suda_fatbin_parse ---- */
 
 suda_result_t suda_fatbin_parse(const void *data, size_t size,
                                 suda_fatbin_t *fatbin_out)
 {
-    if (!data || !fatbin_out || size == 0)
+    if (!data || !fatbin_out || size < 4)
         return SUDA_ERROR_INVALID_VALUE;
 
     memset(fatbin_out, 0, sizeof(*fatbin_out));
 
-    /* If it's not an ELF, treat it as raw PTX text. */
-    if (!suda_fatbin_is_elf(data, size)) {
-        if (!suda_fatbin_is_ptx((const char *)data, size))
-            return SUDA_ERROR_INVALID_IMAGE;
+    const unsigned char *d = (const unsigned char *)data;
 
-        fatbin_out->is_fatbin = 0;
-        fatbin_out->num_entries = 1;
-        fatbin_out->ptx_entries = calloc(1, sizeof(char *));
-        fatbin_out->ptx_sizes = calloc(1, sizeof(size_t));
-        if (!fatbin_out->ptx_entries || !fatbin_out->ptx_sizes) {
-            free(fatbin_out->ptx_entries);
-            free(fatbin_out->ptx_sizes);
-            return SUDA_ERROR_OUT_OF_MEMORY;
-        }
-        fatbin_out->ptx_entries[0] = malloc(size + 1);
-        if (!fatbin_out->ptx_entries[0]) {
-            free(fatbin_out->ptx_entries);
-            free(fatbin_out->ptx_sizes);
-            return SUDA_ERROR_OUT_OF_MEMORY;
-        }
-        memcpy(fatbin_out->ptx_entries[0], data, size);
-        fatbin_out->ptx_entries[0][size] = '\0';
-        fatbin_out->ptx_sizes[0] = size + 1;
-        return SUDA_SUCCESS;
+    /* Registration wrapper: {u32 magic=0x466243B1, u32 version, void *data,
+     * void *filename}.  Follow `data` to the fatbin container. */
+    if (suda_rd32(d, 1) == SUDA_FATBIN_WRAPPER_MAGIC) {
+        if (size < 16)
+            return SUDA_ERROR_INVALID_IMAGE;
+        uint64_t ptr = suda_rd64(d + 8, 1);
+        if (!ptr)
+            return SUDA_ERROR_INVALID_IMAGE;
+        return suda_fatbin_scan_container(
+            (const unsigned char *)(uintptr_t)ptr, (size_t)64 * 1024 * 1024,
+            fatbin_out);
     }
 
-    int is_64 = (suda_fatbin_elf_class(data) == SUDA_ELF_CLASS_64);
-    int is_lsb = (suda_fatbin_elf_data(data) == SUDA_ELF_DATA_LSB);
+    if (suda_rd32(d, 1) == SUDA_FATBIN_MAGIC)
+        return suda_fatbin_scan_container(d, size, fatbin_out);
 
-    return suda_fatbin_scan_sections(data, size, is_64, is_lsb, fatbin_out);
+    /* ELF-wrapped fatbin. */
+    if (suda_fatbin_is_elf(data, size)) {
+        int is_64 = (suda_fatbin_elf_class(data) == SUDA_ELF_CLASS_64);
+        int is_lsb = (suda_fatbin_elf_data(data) == SUDA_ELF_DATA_LSB);
+        return suda_fatbin_scan_sections(data, size, is_64, is_lsb, fatbin_out);
+    }
+
+    /* Raw PTX text. */
+    if (!suda_fatbin_looks_like_ptx(d, size))
+        return SUDA_ERROR_INVALID_IMAGE;
+
+    fatbin_out->is_fatbin = 0;
+    suda_result_t r = suda_fatbin_add_ptx(fatbin_out, d, size);
+    if (r != SUDA_SUCCESS)
+        suda_fatbin_destroy(fatbin_out);
+    return r;
 }
 
 void suda_fatbin_destroy(suda_fatbin_t *fatbin)
