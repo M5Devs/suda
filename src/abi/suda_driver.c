@@ -318,6 +318,13 @@ SUDA_API suda_result_t sudaMemcpy(void *dst, const void *src, size_t count,
     return suda_vk_memcpy(dst, src, count, kind);
 }
 
+SUDA_API suda_result_t sudaMemset(void *devPtr, int value, size_t count)
+{
+    if (!devPtr || count == 0)
+        return SUDA_ERROR_INVALID_VALUE;
+    return suda_vk_memset(devPtr, value, count);
+}
+
 /* =========================================================================
  * Stream management
  * ========================================================================= */

@@ -113,6 +113,9 @@ suda_result_t suda_vk_mem_free(void *dptr);
 suda_result_t suda_vk_memcpy(void *dst, const void *src, size_t count,
                              int kind);
 
+/* Fill count bytes of a device allocation with the low byte of value. */
+suda_result_t suda_vk_memset(void *dptr, int value, size_t count);
+
 /* =========================================================================
  * Stream management
  * ========================================================================= */

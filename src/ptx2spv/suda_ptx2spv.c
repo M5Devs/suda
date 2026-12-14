@@ -1957,14 +1957,32 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
     }
 }
 
+static uint32_t sw_reg_type_id(sw_t *w, int type);
+
 /* Emit a selection block containing one-or-more instructions with the same
- * predicate guard, then continue in a fresh merge block. */
+ * predicate guard, then continue in a fresh merge block.  Registers written
+ * inside the guarded region get an OpPhi at the merge so the value is defined
+ * on both the taken and the not-taken path (predicated value ops must not
+ * execute unconditionally; predicated stores stay guarded). */
 static void sw_emit_guarded(sw_t *w, int pred, int invert,
                             int start, int end)
 {
+    ptx_program_t *pg = w->pg;
     uint32_t merge = sw_id(w);
     uint32_t exec = sw_id(w);
-    uint32_t cond = w->pg->regs[pred].id;
+    uint32_t cond = pg->regs[pred].id;
+    uint32_t pre_block = w->cur_block;
+
+    int cand[MAX_REGS], ncand = 0;
+    for (int i = start; i < end; i++) {
+        int r = pg->insts[i].dst_reg;
+        if (r < 0) continue;
+        int dup = 0;
+        for (int k = 0; k < ncand; k++) if (cand[k] == r) { dup = 1; break; }
+        if (!dup && ncand < MAX_REGS) cand[ncand++] = r;
+    }
+    uint32_t pre[MAX_REGS];
+    for (int k = 0; k < ncand; k++) pre[k] = pg->regs[cand[k]].id;
 
     sw_emit2(w, OP_SELECTION_MERGE, merge, 0);
     if (invert)
@@ -1973,16 +1991,40 @@ static void sw_emit_guarded(sw_t *w, int pred, int invert,
         sw_emit3(w, OP_BRANCH_CONDITIONAL, cond, exec, merge);
 
     sw_emit(w, OP_LABEL, 1, &exec);
-    int only_ret = (end - start == 1 && w->pg->insts[start].kind == OPK_RET);
+    w->cur_block = exec;
+    int only_ret = (end - start == 1 && pg->insts[start].kind == OPK_RET);
     if (only_ret) {
         sw_emit(w, OP_RETURN, 0, NULL);
+        w->terminated = 1;
     } else {
         for (int i = start; i < end; i++)
-            sw_emit_instr(w, &w->pg->insts[i]);
+            sw_emit_instr(w, &pg->insts[i]);
         sw_emit(w, OP_BRANCH, 1, &merge);
     }
+    uint32_t execv[MAX_REGS];
+    for (int k = 0; k < ncand; k++) execv[k] = pg->regs[cand[k]].id;
+
     sw_emit(w, OP_LABEL, 1, &merge);
     w->cur_block = merge;
+    if (only_ret) {
+        for (int k = 0; k < ncand; k++) pg->regs[cand[k]].id = pre[k];
+        return;
+    }
+    for (int k = 0; k < ncand; k++) {
+        int r = cand[k];
+        uint32_t pv = pre[k];
+        if (!pv) {
+            if (pg->regs[r].type == RT_F32) pv = sw_const_float(w, 0.0f);
+            else if (pg->regs[r].type == RT_I32) pv = sw_const_uint(w, 0);
+            else continue;   /* I64/PRED undefined-before-guard: skip (rare) */
+        }
+        uint32_t ev = execv[k] ? execv[k] : pv;
+        uint32_t phi = sw_id(w);
+        uint32_t o[6] = { sw_reg_type_id(w, pg->regs[r].type), phi,
+                          pv, pre_block, ev, exec };
+        sw_emit(w, OP_PHI, 6, o);
+        pg->regs[r].id = phi;
+    }
 }
 
 static uint32_t sw_reg_type_id(sw_t *w, int type)

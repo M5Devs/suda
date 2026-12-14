@@ -627,6 +627,43 @@ static const char *k_rmsnorm_val =
     "    ret;\n"
     "}\n";
 
+static const char *k_pred_val =
+    ".version 9.0\n"
+    ".target sm_75\n"
+    ".address_size 64\n"
+    ".visible .entry predtest(\n"
+    "    .param .u64 p0,\n"
+    "    .param .u64 p1,\n"
+    "    .param .u32 p2\n"
+    ")\n"
+    "{\n"
+    "    .reg .pred %p<4>;\n"
+    "    .reg .b32 %r<12>;\n"
+    "    .reg .b64 %rd<6>;\n"
+    "    ld.param.u64 %rd1, [p0];\n"
+    "    ld.param.u64 %rd2, [p1];\n"
+    "    ld.param.u32 %r1, [p2];\n"
+    "    mov.u32 %r2, %tid.x;\n"
+    "    setp.ge.s32 %p1, %r2, %r1;\n"
+    "    @%p1 bra $L_end;\n"
+    "    cvta.to.global.u64 %rd3, %rd1;\n"
+    "    cvta.to.global.u64 %rd4, %rd2;\n"
+    "    mul.wide.s32 %rd5, %r2, 4;\n"
+    "    add.s64 %rd3, %rd3, %rd5;\n"
+    "    ld.global.u32 %r3, [%rd3];\n"
+    "    mov.u32 %r4, 111;\n"
+    "    and.b32 %r5, %r3, 1;\n"
+    "    setp.ne.s32 %p2, %r5, 0;\n"
+    "    @%p2 mov.b32 %r4, 222;\n"
+    "    mov.u32 %r6, %r3;\n"
+    "    @%p2 add.s32 %r6, %r6, 1000;\n"
+    "    add.s64 %rd4, %rd4, %rd5;\n"
+    "    st.global.u32 [%rd4], %r4;\n"
+    "    @%p2 st.global.u32 [%rd4+4], %r6;\n"
+    "$L_end:\n"
+    "    ret;\n"
+    "}\n";
+
 struct kernel { const char *name; const char *ptx; };
 
 static int validate_kernel(const struct kernel *k)
@@ -718,6 +755,7 @@ int main(void)
         { "softmax",    k_softmax_val },
         { "dequant",    k_dequant_val },
         { "rmsnorm",    k_rmsnorm_val },
+        { "predtest",   k_pred_val },
     };
     const size_t nk = sizeof(kernels) / sizeof(kernels[0]);
 

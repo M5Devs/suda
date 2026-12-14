@@ -130,6 +130,9 @@ SUDA_API suda_result_t sudaMemcpyDtoD(void *dst_device, const void *src_device,
 SUDA_API suda_result_t sudaMemcpy(void *dst, const void *src, size_t count,
                                   int kind);
 
+/* Fill count bytes of a device allocation with the low byte of value. */
+SUDA_API suda_result_t sudaMemset(void *devPtr, int value, size_t count);
+
 /* =========================================================================
  * Stream management
  * ========================================================================= */
