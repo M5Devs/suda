@@ -769,6 +769,49 @@ static const char *k_multifunc =
     " @p ld.shared.f32 %f9, [smem];\n"
     " @p st.global.f32 [pout], %f9;\n ret;\n}\n";
 
+/* Milestone 0.8: per-thread `.local` depot (nvcc `__local_depot` + %SPL
+ * base + add.s64 offsets) with u32/f32/u8/u64 st.local/ld.local. */
+static const char *k_local =
+    ".version 7.0\n.target smpx\n.address_size 64\n"
+    ".local .align 4 .b8 __local_depot0[32];\n"
+    ".entry local_depot(.param .u64 out, .param .u32 n)\n"
+    "{\n .u32 tid; .u32 nr; .u64 spl; .u64 p0; .u64 p1; .u64 v; .u32 r9;\n"
+    " mov.u32 tid, %tid.x;\n ld.param.u32 nr, [n];\n"
+    " setp.ge.u32 p, tid, nr;\n @p ret;\n"
+    " mov.u64 spl, __local_depot0;\n"
+    " add.s64 p0, spl, 4;\n"
+    " st.local.u32 [p0], tid;\n"
+    " ld.local.u32 nr, [p0];\n"
+    " st.local.f32 [p0], %f1;\n"
+    " ld.local.f32 %f2, [p0];\n"
+    " st.local.u8 [p0], tid;\n"
+    " ld.local.u8 r9, [p0];\n"
+    " add.s64 p1, spl, 8;\n"
+    " st.local.u64 [p1], v;\n"
+    " ld.local.u64 %rd9, [p1];\n"
+    " st.global.u32 [out], nr;\n"
+    " ret;\n}\n";
+
+/* Milestone 0.8: vectorised ld/st (global + shared, v2/v4, f32/u32). */
+static const char *k_vec =
+    ".version 7.0\n.target smpx\n.address_size 64\n"
+    ".shared .align 4 .f32 smem[64];\n"
+    ".entry vec_ls(.param .u64 a, .param .u64 b, .param .u64 c, .param .u32 n)\n"
+    "{\n .u32 tid; .u32 nr;\n"
+    " mov.u32 tid, %tid.x;\n ld.param.u32 nr, [n];\n"
+    " setp.ge.u32 p, tid, nr;\n @p ret;\n"
+    " ld.global.v4.f32 {%f1,%f2,%f3,%f4}, [a + tid*16];\n"
+    " add.f32 %f5, %f1, %f2;\n"
+    " add.f32 %f6, %f3, %f4;\n"
+    " st.global.v2.f32 [c + tid*8], {%f5,%f6};\n"
+    " ld.global.v2.u32 {%r1,%r2}, [b + tid*8];\n"
+    " st.global.v2.u32 [c + tid*8], {%r1,%r2};\n"
+    " st.shared.v2.f32 [smem + tid*8], {%f5,%f6};\n"
+    " bar.sync;\n"
+    " ld.shared.v2.f32 {%f7,%f8}, [smem + tid*8];\n"
+    " st.global.f32 [c + tid*4], %f7;\n"
+    " ret;\n}\n";
+
 struct kernel { const char *name; const char *ptx; const char *entry; };
 
 static int validate_kernel(const struct kernel *k)
@@ -908,6 +951,8 @@ int main(void)
         { "xf_attn_v",  k_attn_v, NULL },
         { "xf_silu",    k_silu, NULL },
         { "xf_addv",    k_add, NULL },
+        { "local",      k_local, NULL },
+        { "vec",        k_vec, NULL },
         { "mf_vec_add", k_multifunc, "vec_add" },
         { "mf_saxpy",   k_multifunc, "saxpy" },
         { "mf_reduce",  k_multifunc, "shared_reduce" },
