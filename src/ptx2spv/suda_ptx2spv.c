@@ -1011,10 +1011,17 @@ static suda_result_t ptx_parse_program(const char *ptx, const char *entry,
         i++;
     }
 
-    /* Locate the entry body. */
+    /* Locate the named entry's body (skip other .entry blocks in a
+     * multi-kernel module). */
     i = 0;
-    while (i < lx.count && strcmp(lx.tokens[i].text, ".entry") != 0)
+    while (i < lx.count) {
+        if (strcmp(lx.tokens[i].text, ".entry") == 0 && i + 1 < lx.count) {
+            const char *nm = lx.tokens[i + 1].text;
+            if (!entry || strcmp(entry, nm) == 0)
+                break;
+        }
         i++;
+    }
     while (i < lx.count && strcmp(lx.tokens[i].text, "{") != 0)
         i++;
     if (i >= lx.count) {
