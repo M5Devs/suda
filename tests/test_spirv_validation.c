@@ -851,6 +851,32 @@ static int validate_kernel(const struct kernel *k)
     return 1;
 }
 
+/* fma.f32 must lower to a single fused OpExtInst Fma (GLSL.std.450 #50),
+ * not a split OpFMul+OpFAdd.  Split mul+add lets some drivers reassociate the
+ * float32-rounding expf bit-trick and lose precision (nvcc -O0/-O2/-O3). */
+static int check_fused_fma(void)
+{
+    suda_spirv_binary_t bin;
+    suda_spirv_binary_init(&bin);
+    if (suda_ptx2spv_compile(k_saxpy, &bin) != SUDA_SUCCESS) {
+        fprintf(stderr, "FAIL: fused-fma: compile failed\n");
+        return 1;
+    }
+    int found = 0;
+    size_t i = 5;
+    while (i < bin.count) {
+        uint16_t wc = (uint16_t)(bin.words[i] >> 16);
+        uint16_t op = (uint16_t)(bin.words[i] & 0xFFFFu);
+        if (wc < 1 || i + wc > bin.count) break;
+        if (op == 12 /*OpExtInst*/ && wc >= 5 && bin.words[i + 4] == 50 /*Fma*/)
+            found = 1;
+        i += wc;
+    }
+    suda_spirv_binary_destroy(&bin);
+    CHECK(found, "fma.f32 must lower to a fused OpExtInst Fma (not split mul+add)");
+    return found ? 0 : 1;
+}
+
 int main(void)
 {
     const struct kernel kernels[] = {
@@ -891,6 +917,8 @@ int main(void)
     printf("Validating %zu emitted SPIR-V binaries:\n", nk);
     for (size_t i = 0; i < nk; i++)
         failures += validate_kernel(&kernels[i]);
+
+    failures += check_fused_fma();
 
     /* Invalid PTX must be rejected and must not emit a binary. */
     suda_spirv_binary_t bad;
