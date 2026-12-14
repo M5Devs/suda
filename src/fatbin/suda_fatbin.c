@@ -12,6 +12,7 @@
 #include "suda/fatbin.h"
 #include "suda/internal.h"
 
+#include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -366,6 +367,112 @@ static suda_result_t suda_fatbin_add_ptx(suda_fatbin_t *out,
     return SUDA_SUCCESS;
 }
 
+/* ---- Clean-room LZ4 block decompression (public LZ4 block format) ----
+ *
+ * Decodes a raw LZ4 block (no frame header) into dst of exactly dst_len
+ * bytes.  Returns the number of bytes produced, or -1 on malformed input.
+ * Clean-room: implemented from the published LZ4 block format, no liblz4. */
+static int suda_lz4_block_decompress(const unsigned char *src, size_t src_len,
+                                     unsigned char *dst, size_t dst_len)
+{
+    size_t si = 0, di = 0;
+    while (si < src_len) {
+        unsigned token = src[si++];
+        size_t lit = token >> 4;
+        if (lit == 15) {
+            unsigned b;
+            do {
+                if (si >= src_len) return -1;
+                b = src[si++];
+                lit += b;
+            } while (b == 255);
+        }
+        if (si + lit > src_len || di + lit > dst_len) return -1;
+        memcpy(dst + di, src + si, lit);
+        si += lit; di += lit;
+        if (si >= src_len) break;                 /* last literals */
+        if (si + 2 > src_len) return -1;
+        size_t off = (size_t)src[si] | ((size_t)src[si + 1] << 8);
+        si += 2;
+        if (off == 0 || off > di) return -1;
+        size_t mlen = token & 0x0F;
+        if (mlen == 15) {
+            unsigned b;
+            do {
+                if (si >= src_len) return -1;
+                b = src[si++];
+                mlen += b;
+            } while (b == 255);
+        }
+        mlen += 4;                                /* minmatch */
+        if (di + mlen > dst_len) return -1;
+        size_t from = di - off;
+        for (size_t k = 0; k < mlen; k++)         /* byte-wise: overlap-safe */
+            dst[di + k] = dst[from + k];
+        di += mlen;
+    }
+    return (int)di;
+}
+
+/* ---- Zstd decompression via dlopen("libzstd.so.1") ----
+ *
+ * Zero hard build-time dependency: libzstd is resolved lazily at runtime,
+ * mirroring the libvulkan.so.1 dlopen pattern.  Returns 0 on success and
+ * writes the produced byte count to *out_len, or -1 on any failure. */
+typedef size_t (*suda_zstd_decompress_fn)(void *, size_t, const void *, size_t);
+typedef unsigned (*suda_zstd_is_error_fn)(size_t);
+typedef unsigned long long (*suda_zstd_frame_size_fn)(const void *, size_t);
+
+static int suda_zstd_decompress(const unsigned char *src, size_t src_len,
+                                unsigned char *dst, size_t dst_cap,
+                                size_t *out_len)
+{
+    static suda_zstd_decompress_fn  fn_dec = NULL;
+    static suda_zstd_is_error_fn    fn_err = NULL;
+    static int tried = 0;
+
+    if (!tried) {
+        tried = 1;
+        void *h = dlopen("libzstd.so.1", RTLD_LAZY);
+        if (!h)
+            h = dlopen("libzstd.so", RTLD_LAZY);
+        if (h) {
+            fn_dec  = (suda_zstd_decompress_fn)dlsym(h, "ZSTD_decompress");
+            fn_err  = (suda_zstd_is_error_fn)dlsym(h, "ZSTD_isError");
+        }
+    }
+    if (!fn_dec || !fn_err)
+        return -1;
+
+    size_t n = fn_dec(dst, dst_cap, src, src_len);
+    if (fn_err(n) || n > dst_cap)
+        return -1;
+    *out_len = n;
+    return 0;
+}
+
+/* Query the decompressed size recorded in a zstd frame (0 if unknown). */
+static size_t suda_zstd_frame_size(const unsigned char *src, size_t src_len)
+{
+    static suda_zstd_frame_size_fn fn_size = NULL;
+    static int tried = 0;
+    if (!tried) {
+        tried = 1;
+        void *h = dlopen("libzstd.so.1", RTLD_LAZY);
+        if (!h)
+            h = dlopen("libzstd.so", RTLD_LAZY);
+        if (h)
+            fn_size = (suda_zstd_frame_size_fn)dlsym(h, "ZSTD_getFrameContentSize");
+    }
+    if (!fn_size)
+        return 0;
+    unsigned long long v = fn_size(src, src_len);
+    /* ZSTD_CONTENTSIZE_UNKNOWN = -1, ZSTD_CONTENTSIZE_ERROR = -2 (ULL). */
+    if (v == (unsigned long long)-1 || v == (unsigned long long)-2)
+        return 0;
+    return (size_t)v;
+}
+
 /* Walk a 0xBA55ED50 container, extracting uncompressed PTX entries.
  *
  * Header (LE): magic u32, version u16, header_size u16, fatbin_size u64, where
@@ -374,9 +481,10 @@ static suda_result_t suda_fatbin_add_ptx(suda_fatbin_t *out,
  * skipped.  Each entry: type u16, version u16, entry_header_size u32,
  * padded_payload u32, unknown u32, payload_size u32, ...; the payload starts at
  * entry + entry_header_size.  type 1 is PTX.  Uncompressed PTX reports
- * payload_size == 0 and is padded with NULs; compressed PTX starts with the
- * zstd frame magic and is not extracted here (build with
- * -Xfatbin -compress=false to embed plain PTX). */
+ * payload_size == 0 and is padded with NULs.  Compressed PTX is decompressed
+ * in memory: zstd frames (magic 28 b5 2f fd) via a dlopen'd libzstd.so.1, and
+ * raw LZ4 blocks via the clean-room decoder, using the entry's uncompressed
+ * size (header offset 20).  No -Xfatbin -compress=false is required. */
 static suda_result_t suda_fatbin_scan_container(const unsigned char *d,
                                                 size_t size,
                                                 suda_fatbin_t *out)
@@ -409,12 +517,39 @@ static suda_result_t suda_fatbin_scan_container(const unsigned char *d,
                     plen = avail;
                 if (type == 1 && plen >= 4) {
                     const unsigned char *pay = d + ep + ehs;
-                    if (suda_rd32(pay, 1) != SUDA_ZSTD_FRAME_MAGIC &&
-                        suda_fatbin_looks_like_ptx(pay, plen)) {
-                        suda_result_t r = suda_fatbin_add_ptx(out, pay, plen);
-                        if (r != SUDA_SUCCESS)
-                            return r;
+                    uint32_t magic = suda_rd32(pay, 1);
+                    uint32_t usize = (ehs >= 24) ? suda_rd32(d + ep + 20, 1) : 0;
+                    suda_result_t r = SUDA_SUCCESS;
+                    if (magic == SUDA_ZSTD_FRAME_MAGIC) {
+                        size_t outn = usize ? usize : suda_zstd_frame_size(pay, plen);
+                        if (outn > 0) {
+                            unsigned char *buf = malloc(outn + 1);
+                            if (!buf)
+                                return SUDA_ERROR_OUT_OF_MEMORY;
+                            size_t got = 0;
+                            if (suda_zstd_decompress(pay, plen, buf, outn, &got) == 0 &&
+                                got > 0) {
+                                buf[got] = '\0';
+                                r = suda_fatbin_add_ptx(out, buf, got);
+                            }
+                            free(buf);
+                        }
+                    } else if (suda_fatbin_looks_like_ptx(pay, plen)) {
+                        r = suda_fatbin_add_ptx(out, pay, plen);
+                    } else if (usize > 0) {
+                        /* LZ4 block (raw, no frame header) */
+                        unsigned char *buf = malloc(usize + 1);
+                        if (!buf)
+                            return SUDA_ERROR_OUT_OF_MEMORY;
+                        int got = suda_lz4_block_decompress(pay, plen, buf, usize);
+                        if (got > 0) {
+                            buf[got] = '\0';
+                            r = suda_fatbin_add_ptx(out, buf, (size_t)got);
+                        }
+                        free(buf);
                     }
+                    if (r != SUDA_SUCCESS)
+                        return r;
                 }
                 size_t step = (size_t)ehs + (pad ? pad : psz);
                 if (step == 0 || ep + step > size)
