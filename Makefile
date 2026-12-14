@@ -26,9 +26,9 @@ CUDART_TARGET := libcudart.so
 
 OBJS := $(SRCS:.c=.o)
 
-TEST_SRCS := tests/test_vector_add.c tests/test_vulkan_smoke.c tests/test_spirv_validation.c tests/test_saxpy.c tests/test_vector_mul.c tests/test_shared_reduction.c tests/test_multi_block.c tests/test_loop.c tests/test_sgemm_tiled.c tests/test_nvcc_style.c tests/test_control.c tests/test_histogram.c tests/test_bandwidth.c tests/test_fatbin.c tests/test_preload.c tests/test_math_intrinsics.c tests/test_softmax.c tests/test_dequant_q4.c tests/test_rmsnorm.c tests/test_predication.c tests/test_trig.c
+TEST_SRCS := tests/test_vector_add.c tests/test_vulkan_smoke.c tests/test_spirv_validation.c tests/test_saxpy.c tests/test_vector_mul.c tests/test_shared_reduction.c tests/test_multi_block.c tests/test_loop.c tests/test_sgemm_tiled.c tests/test_nvcc_style.c tests/test_control.c tests/test_histogram.c tests/test_bandwidth.c tests/test_fatbin.c tests/test_preload.c tests/test_math_intrinsics.c tests/test_softmax.c tests/test_dequant_q4.c tests/test_rmsnorm.c tests/test_predication.c tests/test_trig.c tests/test_transformer_step.c
 TEST_OBJS := $(TEST_SRCS:.c=.o)
-TEST_BINS := tests/test_vector_add tests/test_vulkan_smoke tests/test_spirv_validation tests/test_saxpy tests/test_vector_mul tests/test_shared_reduction tests/test_multi_block tests/test_loop tests/test_sgemm_tiled tests/test_nvcc_style tests/test_control tests/test_histogram tests/test_bandwidth tests/test_fatbin tests/test_preload tests/test_math_intrinsics tests/test_softmax tests/test_dequant_q4 tests/test_rmsnorm tests/test_predication tests/test_trig
+TEST_BINS := tests/test_vector_add tests/test_vulkan_smoke tests/test_spirv_validation tests/test_saxpy tests/test_vector_mul tests/test_shared_reduction tests/test_multi_block tests/test_loop tests/test_sgemm_tiled tests/test_nvcc_style tests/test_control tests/test_histogram tests/test_bandwidth tests/test_fatbin tests/test_preload tests/test_math_intrinsics tests/test_softmax tests/test_dequant_q4 tests/test_rmsnorm tests/test_predication tests/test_trig tests/test_transformer_step
 
 LIB_TARGET := libsuda.a
 SHARED_TARGET := libsuda.so
@@ -117,6 +117,9 @@ tests/test_predication: tests/test_predication.o $(LIB_TARGET)
 
 tests/test_trig: tests/test_trig.o $(LIB_TARGET)
 	$(CC) $(CFLAGS) -o $@ tests/test_trig.o -L. -lsuda $(LDLIBS)
+
+tests/test_transformer_step: tests/test_transformer_step.o $(LIB_TARGET)
+	$(CC) $(CFLAGS) -o $@ tests/test_transformer_step.o -L. -lsuda $(LDLIBS)
 
 test: $(TEST_BINS)
 	@set -e; \

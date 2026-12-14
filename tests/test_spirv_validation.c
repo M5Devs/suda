@@ -13,6 +13,8 @@
 
 #include "suda/ptx2spv.h"
 
+#include "transformer_ptx.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -837,6 +839,14 @@ int main(void)
         { "predtest",   k_pred_val },
         { "trig",       k_trig_val },
         { "ineg",       k_ineg_val },
+        { "xf_matmul",  k_matmul },
+        { "xf_rmsnorm", k_rmsnorm },
+        { "xf_rope",    k_rope },
+        { "xf_scores",  k_scores },
+        { "xf_softmax", k_softmax },
+        { "xf_attn_v",  k_attn_v },
+        { "xf_silu",    k_silu },
+        { "xf_addv",    k_add },
     };
     const size_t nk = sizeof(kernels) / sizeof(kernels[0]);
 
