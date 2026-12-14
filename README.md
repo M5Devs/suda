@@ -59,6 +59,39 @@ This builds and runs 13 tests:
 * `tests/test_bandwidth` — 16/32 MiB H2D→kernel→D2H bandwidth + bounded
   shader-cache stress.
 
+## Quick Start / Usage
+
+Run an **existing, unmodified CUDA binary** on top of Vulkan — no recompile and
+no CUDA Toolkit at runtime. `make` builds the `LD_PRELOAD` shims; point the app
+at suda's clean-room `libcudart.so`:
+
+```bash
+make
+LD_PRELOAD=./libcudart.so ./your_cuda_app
+```
+
+The app's embedded PTX is parsed, lowered to SPIR-V, validated with `spirv-val`,
+and dispatched to the Vulkan compute backend; results return through the normal
+CUDA API.
+
+**Building your own kernels — current limitations (until 0.7).** nvcc packs all
+kernels of a translation unit into one fatbin, and suda currently lowers one
+kernel per module, so put **each `__global__` kernel in its own `.cu`** file.
+Embed the PTX **uncompressed** as well (nvcc compresses it by default):
+
+```bash
+nvcc --cudart shared \
+     -gencode arch=compute_75,code=compute_75 \
+     -Xfatbin -compress=false \
+     -o your_cuda_app main.cu kernel_a.cu kernel_b.cu
+```
+
+On a headless/remote host, add the vendor Vulkan ICD to the loader path:
+
+```bash
+LD_LIBRARY_PATH=/usr/lib64-nvidia:. LD_PRELOAD=./libcudart.so ./your_cuda_app
+```
+
 ## Project Structure
 
 ```
@@ -85,14 +118,16 @@ All contributions must follow the strict rules in `AGENTS.md`:
 
 ## Roadmap
 
-| Milestone | Goal |
-|-----------|------|
-| **0.1 (scaffolding)** | Clean-room ABI headers, driver/runtime API shims, Fatbin parser, PTX→SPIR-V emitter skeleton, Vulkan backend with device enumeration, Makefile/CMake, tests. |
-| **0.2 (PTX front-end)** | Real PTX lexer/parser for a useful subset (loads, stores, arithmetic, addressing). |
-| **0.3 (SPIR-V emitter)** | Direct SPIR-V binary emission from parsed PTX, validated with `spirv-val`. |
-| **0.4 (Vulkan compute)** | Full Vulkan pipeline: shader modules, compute pipelines, descriptor sets, command buffers, kernel launch. |
-| **0.5 (memory model)** | Device allocation, H2D/D2H/D2D copies, streams, events, synchronization. |
-| **1.0 (beta)** | Vector Add end-to-end on AMD/Intel/legacy NVIDIA, bounded in-memory shader cache, CI with `spirv-val`. |
+| Milestone | Goal | Status |
+|-----------|------|--------|
+| **0.1 (scaffolding)** | Clean-room ABI headers, driver/runtime API shims, Fatbin parser, PTX→SPIR-V emitter skeleton, Vulkan backend with device enumeration, Makefile/CMake, tests. | ✅ Done |
+| **0.2 (PTX front-end)** | Real PTX lexer/parser for a useful subset (loads, stores, arithmetic, addressing). | ✅ Done |
+| **0.3 (SPIR-V emitter)** | Direct SPIR-V binary emission from parsed PTX, validated with `spirv-val`. | ✅ Done |
+| **0.4 (Vulkan compute)** | Full Vulkan pipeline: shader modules, compute pipelines, descriptor sets, command buffers, kernel launch. | ✅ Done |
+| **0.5 (memory model)** | Device allocation, H2D/D2H/D2D copies, streams, events, synchronization. | ✅ Done |
+| **0.6 (predication, trig, transformer)** | General predication (OpPhi dominance), `sin`/`cos`/`silu` trig intrinsics, and an end-to-end tiny Llama transformer forward pass; a live unmodified `nvcc` binary runs via `LD_PRELOAD` (512/512, max\|err\|=0 on a Tesla T4). | ✅ Done |
+| **0.7 (multi-function modules)** | Support multiple kernels per fatbin/module and compressed PTX, removing the one-kernel-per-TU build limitation. | ⏳ Next |
+| **1.0 (beta)** | Vector Add end-to-end on AMD/Intel/legacy NVIDIA, bounded in-memory shader cache, CI with `spirv-val`. | ⏳ Planned |
 
 ### Milestone 0.3 — implemented
 
