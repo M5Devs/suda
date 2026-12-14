@@ -45,7 +45,7 @@ treated as errors.
 make test
 ```
 
-This builds and runs 13 tests:
+This builds and runs 24 tests:
 
 * `tests/test_vector_add` — end-to-end PTX → SPIR-V → Vulkan Vector Add.
 * `tests/test_vulkan_smoke` — Vulkan device-enumeration smoke test.
@@ -58,6 +58,13 @@ This builds and runs 13 tests:
 * `tests/test_histogram` — 256-bin histogram via `atom.global.add.u32`, exact.
 * `tests/test_bandwidth` — 16/32 MiB H2D→kernel→D2H bandwidth + bounded
   shader-cache stress.
+* `tests/test_math_intrinsics`, `test_softmax`, `test_dequant_q4`,
+  `test_rmsnorm` — math/intrinsic kernels (incl. nvcc's `rcp`-based rsqrt).
+* `tests/test_predication`, `test_trig` — general predication and `sin`/`cos`.
+* `tests/test_transformer_step` — end-to-end transformer forward step.
+* `tests/test_fatbin`, `test_preload` — fatbin parsing and `LD_PRELOAD` shim.
+* `tests/test_multifunc_ptx` — multiple `.entry` kernels in one module.
+* `tests/test_shared_nvcc` — nvcc-style `.shared .b8 name[N]` round-trip.
 
 ## Quick Start / Usage
 
@@ -74,15 +81,14 @@ The app's embedded PTX is parsed, lowered to SPIR-V, validated with `spirv-val`,
 and dispatched to the Vulkan compute backend; results return through the normal
 CUDA API.
 
-**Building your own kernels — current limitations (until 0.7).** nvcc packs all
-kernels of a translation unit into one fatbin, and suda currently lowers one
-kernel per module, so put **each `__global__` kernel in its own `.cu`** file.
-Embed the PTX **uncompressed** as well (nvcc compresses it by default):
+**Building your own kernels.** Compile normally with `nvcc` — no special flags.
+Multiple `__global__` kernels per translation unit are supported, and the fatbin
+PTX may be **compressed** (zstd or LZ4) or uncompressed; suda decompresses it
+transparently at load time:
 
 ```bash
 nvcc --cudart shared \
      -gencode arch=compute_75,code=compute_75 \
-     -Xfatbin -compress=false \
      -o your_cuda_app main.cu kernel_a.cu kernel_b.cu
 ```
 
@@ -126,7 +132,7 @@ All contributions must follow the strict rules in `AGENTS.md`:
 | **0.4 (Vulkan compute)** | Full Vulkan pipeline: shader modules, compute pipelines, descriptor sets, command buffers, kernel launch. | ✅ Done |
 | **0.5 (memory model)** | Device allocation, H2D/D2H/D2D copies, streams, events, synchronization. | ✅ Done |
 | **0.6 (predication, trig, transformer)** | General predication (OpPhi dominance), `sin`/`cos`/`silu` trig intrinsics, and an end-to-end tiny Llama transformer forward pass; a live unmodified `nvcc` binary runs via `LD_PRELOAD` (512/512, max\|err\|=0 on a Tesla T4). | ✅ Done |
-| **0.7 (multi-function modules)** | Support multiple kernels per fatbin/module and compressed PTX, removing the one-kernel-per-TU build limitation. | ⏳ Next |
+| **0.7 (multi-function modules)** | Multiple kernels per fatbin/module, transparent zstd/LZ4 PTX decompression, and per-entry SPIR-V lowering — the one-kernel-per-TU limitation is gone. An unmodified 8-kernel `nvcc` `transformer.cu` (single TU, no special flags) runs end-to-end (512/512, max\|err\|=8.94e-08 on a Tesla T4). | ✅ Done |
 | **1.0 (beta)** | Vector Add end-to-end on AMD/Intel/legacy NVIDIA, bounded in-memory shader cache, CI with `spirv-val`. | ⏳ Planned |
 
 ### Milestone 0.3 — implemented
