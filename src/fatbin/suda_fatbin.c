@@ -521,7 +521,8 @@ static suda_result_t suda_fatbin_scan_container(const unsigned char *d,
                     uint32_t usize = (ehs >= 24) ? suda_rd32(d + ep + 20, 1) : 0;
                     suda_result_t r = SUDA_SUCCESS;
                     if (magic == SUDA_ZSTD_FRAME_MAGIC) {
-                        size_t outn = usize ? usize : suda_zstd_frame_size(pay, plen);
+                        size_t outn = suda_zstd_frame_size(pay, plen);
+                        if (outn == 0) outn = usize;
                         if (outn > 0) {
                             unsigned char *buf = malloc(outn + 1);
                             if (!buf)

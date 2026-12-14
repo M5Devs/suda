@@ -279,7 +279,7 @@ typedef enum {
     OPK_IADD, OPK_ISUB, OPK_IMUL, OPK_IMAD, OPK_MUL_WIDE, OPK_CVTA,
     OPK_BAR, OPK_RET, OPK_BRA, OPK_LABEL,
     OPK_BITOP, OPK_PREDOP, OPK_ATOM_ADD, OPK_UNARY_F, OPK_BINARY_F, OPK_FDIV,
-    OPK_I2F, OPK_F2I, OPK_FNEG, OPK_INEG
+    OPK_RCP, OPK_SELP, OPK_I2F, OPK_F2I, OPK_FNEG, OPK_INEG
 } ptx_opkind_t;
 
 /* Sub-word load kind stored in ptx_instr.cmp (0 = full 32-bit word). */
@@ -788,7 +788,14 @@ static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
         produced = 1;
     } else if (strncmp(mn, "mov.", 4) == 0 || strncmp(mn, "cvt.", 4) == 0) {
         in->kind = OPK_MOV;
-        if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], dst_type);
+        if (mn[0] == 'c') in->signed_op = (mn[4] == 's');
+        if (n >= 2) {
+            /* A `mov.b32`/`mov.b64` is a bit-move: the dest type follows the
+             * register name (f→f32, rd→i64), not the .b32/.b64 suffix. */
+            int dt = ptx_reg_type_guess(tok[1]);
+            if (dt == RT_I32) dt = dst_type;
+            in->dst_reg = ptx_reg_get(pg, tok[1], dt);
+        }
         if (n >= 3) { in->src[0] = ptx_resolve_src(pg, tok[2]); in->src_count = 1; }
         produced = 1;
     } else if (strncmp(mn, "setp.", 5) == 0) {
@@ -872,6 +879,21 @@ static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
         if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], RT_F32);
         if (n >= 3) { in->src[0] = ptx_resolve_src(pg, tok[2]); in->src_count = 1; }
         if (n >= 4) { in->src[1] = ptx_resolve_src(pg, tok[3]); in->src_count = 2; }
+        produced = 1;
+    } else if (strncmp(mn, "rcp.", 4) == 0) {
+        in->kind = OPK_RCP;
+        if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], RT_F32);
+        if (n >= 3) { in->src[0] = ptx_resolve_src(pg, tok[2]); in->src_count = 1; }
+        produced = 1;
+    } else if (strncmp(mn, "selp.", 5) == 0) {
+        in->kind = OPK_SELP;
+        if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], dst_type);
+        if (n >= 5) {
+            in->src[0] = ptx_resolve_src(pg, tok[2]);
+            in->src[1] = ptx_resolve_src(pg, tok[3]);
+            in->src[2] = ptx_resolve_src(pg, tok[4]);
+            in->src_count = 3;
+        }
         produced = 1;
     } else if ((strncmp(mn, "add.", 4) == 0 || strncmp(mn, "sub.", 4) == 0 ||
                 strncmp(mn, "mul.", 4) == 0) && strstr(mn, "f32") != NULL) {
@@ -971,11 +993,36 @@ static int ptx_is_type_token(const char *t)
             strcmp(t, ".pred") == 0);
 }
 
+/* Parse a `.shared` declaration from a token slice.  Handles nvcc's form
+ * `.shared .align N .b8 name[bytes];` (byte arrays -> u32 element count) as
+ * well as `.shared .f32 name[n];`. */
+static void ptx_parse_shared_decl(ptx_program_t *pg, char **tok, int n)
+{
+    int k = 1;                       /* skip ".shared" */
+    if (k < n && strcmp(tok[k], ".align") == 0)
+        k += 2;                      /* skip ".align" <n> */
+    if (k + 1 >= n)
+        return;
+    const char *type = tok[k++];
+    const char *name = tok[k++];
+    unsigned count = 1;
+    if (k < n && strcmp(tok[k], "[") == 0 && k + 1 < n)
+        count = (unsigned)strtoul(tok[k + 1], NULL, 0);
+    if (count == 0)
+        count = 1;
+    unsigned elems = (strstr(type, "b8") != NULL) ? (count + 3) / 4 : count;
+    if (pg->shared_count < MAX_VARS) {
+        ptx_shared_t *s = &pg->shared[pg->shared_count++];
+        snprintf(s->name, sizeof(s->name), "%s", name);
+        s->is_float = (strstr(type, "f32") != NULL);
+        s->count = elems ? elems : 1;
+    }
+}
+
 static suda_result_t ptx_parse_program(const char *ptx, const char *entry,
                                        ptx_program_t *pg)
 {
     memset(pg, 0, sizeof(*pg));
-
     ptx_lexer_t lx;
     ptx_lexer_init(&lx, ptx);
     ptx_lexer_tokenize(&lx);
@@ -988,24 +1035,16 @@ static suda_result_t ptx_parse_program(const char *ptx, const char *entry,
 
     size_t i = 0;
 
-    /* Top-level .shared declarations. */
+    /* Module-level .shared declarations. */
     while (i < lx.count) {
-        if (strcmp(lx.tokens[i].text, ".shared") == 0 && i + 2 < lx.count) {
-            const char *type = lx.tokens[i + 1].text;
-            const char *name = lx.tokens[i + 2].text;
-            unsigned count = 1;
-            if (i + 4 < lx.count && strcmp(lx.tokens[i + 3].text, "[") == 0) {
-                count = (unsigned)strtoul(lx.tokens[i + 4].text, NULL, 0);
-                i += 6;
-            } else {
-                i += 3;
-            }
-            if (pg->shared_count < MAX_VARS) {
-                ptx_shared_t *s = &pg->shared[pg->shared_count++];
-                snprintf(s->name, sizeof(s->name), "%s", name);
-                s->is_float = (strstr(type, "f32") != NULL);
-                s->count = count ? count : 1;
-            }
+        if (strcmp(lx.tokens[i].text, ".shared") == 0) {
+            char *stok[16];
+            int sn = 0;
+            size_t j = i;
+            while (j < lx.count && strcmp(lx.tokens[j].text, ";") != 0 && sn < 16)
+                stok[sn++] = lx.tokens[j++].text;
+            ptx_parse_shared_decl(pg, stok, sn);
+            i = (j < lx.count) ? j + 1 : j;
             continue;
         }
         i++;
@@ -1059,6 +1098,8 @@ static suda_result_t ptx_parse_program(const char *ptx, const char *entry,
                 } else if (strcmp(stmt[0], ".reg") == 0) {
                     if (stmt_n >= 3)
                         ptx_reg_get(pg, stmt[2], ptx_type_from_str(stmt[1]));
+                } else if (strcmp(stmt[0], ".shared") == 0) {
+                    ptx_parse_shared_decl(pg, stmt, stmt_n);
                 } else {
                     ptx_parse_stmt(pg, stmt, stmt_n, guard_pred, guard_invert);
                 }
@@ -1711,8 +1752,53 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
                 break;
             }
         }
+        /* nvcc copies a .shared symbol's base into a u32 reg via
+         * `mov.u32 %r, <shared_name>`; carry the shared provenance. */
+        if (!is_float && in->dst_reg >= 0 &&
+            in->src_count > 0 && in->src[0].kind == SK_REG) {
+            int sh = ptx_shared_find(w->pg, in->src[0].name);
+            if (sh >= 0) {
+                ptx_reg_t *d = &w->pg->regs[in->dst_reg];
+                d->prov_binding = -1;
+                d->prov_shared = sh;
+                d->prov_off = sw_const_uint(w, 0);
+                d->id = sw_const_uint(w, 0);
+                break;
+            }
+        }
         uint32_t v = is_float ? sw_src_float(w, &in->src[0])
                               : sw_src_uint(w, &in->src[0]);
+        /* nvcc uses mov.b32 between float and int regs as a bitcast; emit an
+         * explicit OpBitcast so the SPIR-V stays type-correct. */
+        if (in->dst_reg >= 0 && in->src_count > 0 && in->src[0].kind == SK_REG) {
+            int si = ptx_reg_find(w->pg, in->src[0].name);
+            if (si >= 0) {
+                int sf = (w->pg->regs[si].type == RT_F32);
+                int df = (w->pg->regs[in->dst_reg].type == RT_F32);
+                if (sf != df) {
+                    uint32_t bc = sw_id(w);
+                    uint32_t o[3] = { df ? w->id_float : w->id_uint, bc, v };
+                    sw_emit(w, 124 /* OpBitcast */, 3, o);
+                    sw_set_dst(w, in->dst_reg, bc);
+                    break;
+                }
+                /* cvt between 32- and 64-bit integer regs (e.g. cvt.s64.s32)
+                 * must widen/narrow explicitly, not copy a 32-bit id. */
+                if (!sf && !df) {
+                    int s64 = (w->pg->regs[si].type == RT_I64);
+                    int d64 = (w->pg->regs[in->dst_reg].type == RT_I64);
+                    if (s64 != d64) {
+                        uint32_t a = w->pg->regs[si].id;
+                        uint32_t r = sw_id(w);
+                        uint32_t o[3] = { d64 ? w->id_u64 : w->id_uint, r, a };
+                        sw_emit(w, in->signed_op ? 114 /*OpSConvert*/
+                                                 : 113 /*OpUConvert*/, 3, o);
+                        sw_set_dst(w, in->dst_reg, r);
+                        break;
+                    }
+                }
+            }
+        }
         sw_set_dst(w, in->dst_reg, v);
         break;
     }
@@ -1780,6 +1866,27 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
         uint32_t b = sw_src_float(w, &in->src[1]);
         uint32_t res = sw_id(w);
         sw_emit4(w, OP_FDIV, w->id_float, res, a, b);
+        sw_set_dst(w, in->dst_reg, res);
+        break;
+    }
+    case OPK_RCP: {
+        uint32_t a = sw_src_float(w, &in->src[0]);
+        uint32_t one = sw_const_float(w, 1.0f);
+        uint32_t res = sw_id(w);
+        sw_emit4(w, OP_FDIV, w->id_float, res, one, a);
+        sw_set_dst(w, in->dst_reg, res);
+        break;
+    }
+    case OPK_SELP: {
+        uint32_t rt = in->elem_is_float ? w->id_float : w->id_uint;
+        uint32_t a = in->elem_is_float ? sw_src_float(w, &in->src[0])
+                                       : sw_src_uint(w, &in->src[0]);
+        uint32_t b = in->elem_is_float ? sw_src_float(w, &in->src[1])
+                                       : sw_src_uint(w, &in->src[1]);
+        uint32_t p = sw_src_bool(w, &in->src[2]);
+        uint32_t res = sw_id(w);
+        uint32_t o[5] = { rt, res, p, a, b };
+        sw_emit(w, 169 /* OpSelect */, 5, o);
         sw_set_dst(w, in->dst_reg, res);
         break;
     }
@@ -1881,6 +1988,42 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
             sw_emit4(w, is_sub ? OP_ISUB : OP_IADD, w->id_u64, r, a, b);
             sw_set_dst(w, in->dst_reg, r);
             break;
+        }
+        /* 32-bit provenance propagation (nvcc: add.s32 %r2, %r7, %r6). */
+        {
+            int r0 = (in->src[0].kind == SK_REG)
+                         ? ptx_reg_find(w->pg, in->src[0].name) : -1;
+            int r1 = (in->src[1].kind == SK_REG)
+                         ? ptx_reg_find(w->pg, in->src[1].name) : -1;
+            int pb = -2, psh = -1, valr = -1;
+            uint32_t poff = 0;
+            if (r0 >= 0 && w->pg->regs[r0].prov_binding != -2) {
+                pb = w->pg->regs[r0].prov_binding;
+                psh = w->pg->regs[r0].prov_shared;
+                poff = w->pg->regs[r0].prov_off;
+                valr = r1;
+            } else if (r1 >= 0 && w->pg->regs[r1].prov_binding != -2) {
+                pb = w->pg->regs[r1].prov_binding;
+                psh = w->pg->regs[r1].prov_shared;
+                poff = w->pg->regs[r1].prov_off;
+                valr = r0;
+            }
+            if (pb != -2 && in->dst_reg >= 0) {
+                uint32_t voff = (valr >= 0)
+                                    ? sw_reg_value_u32(w, valr)
+                                    : sw_src_uint(w, &in->src[in->src_count - 1]);
+                uint32_t noff = poff ? poff : sw_const_uint(w, 0);
+                if (voff) {
+                    uint32_t s = sw_id(w);
+                    sw_emit4(w, is_sub ? OP_ISUB : OP_IADD, w->id_uint,
+                             s, noff, voff);
+                    noff = s;
+                }
+                w->pg->regs[in->dst_reg].prov_binding = pb;
+                w->pg->regs[in->dst_reg].prov_shared = psh;
+                w->pg->regs[in->dst_reg].prov_off = noff;
+                break;
+            }
         }
         uint32_t a = sw_src_uint(w, &in->src[0]);
         uint32_t b = sw_src_uint(w, &in->src[1]);
