@@ -13,6 +13,8 @@
 
 #include "suda/ptx2spv.h"
 
+#include "transformer_ptx.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -627,6 +629,122 @@ static const char *k_rmsnorm_val =
     "    ret;\n"
     "}\n";
 
+static const char *k_pred_val =
+    ".version 9.0\n"
+    ".target sm_75\n"
+    ".address_size 64\n"
+    ".visible .entry predtest(\n"
+    "    .param .u64 p0,\n"
+    "    .param .u64 p1,\n"
+    "    .param .u32 p2\n"
+    ")\n"
+    "{\n"
+    "    .reg .pred %p<4>;\n"
+    "    .reg .b32 %r<12>;\n"
+    "    .reg .b64 %rd<6>;\n"
+    "    ld.param.u64 %rd1, [p0];\n"
+    "    ld.param.u64 %rd2, [p1];\n"
+    "    ld.param.u32 %r1, [p2];\n"
+    "    mov.u32 %r2, %tid.x;\n"
+    "    setp.ge.s32 %p1, %r2, %r1;\n"
+    "    @%p1 bra $L_end;\n"
+    "    cvta.to.global.u64 %rd3, %rd1;\n"
+    "    cvta.to.global.u64 %rd4, %rd2;\n"
+    "    mul.wide.s32 %rd5, %r2, 4;\n"
+    "    add.s64 %rd3, %rd3, %rd5;\n"
+    "    ld.global.u32 %r3, [%rd3];\n"
+    "    mov.u32 %r4, 111;\n"
+    "    and.b32 %r5, %r3, 1;\n"
+    "    setp.ne.s32 %p2, %r5, 0;\n"
+    "    @%p2 mov.b32 %r4, 222;\n"
+    "    mov.u32 %r6, %r3;\n"
+    "    @%p2 add.s32 %r6, %r6, 1000;\n"
+    "    add.s64 %rd4, %rd4, %rd5;\n"
+    "    st.global.u32 [%rd4], %r4;\n"
+    "    @%p2 st.global.u32 [%rd4+4], %r6;\n"
+    "$L_end:\n"
+    "    ret;\n"
+    "}\n";
+
+static const char *k_trig_val =
+    ".version 9.0\n"
+    ".target sm_75\n"
+    ".address_size 64\n"
+    ".visible .entry trig(\n"
+    "    .param .u64 p0,\n"
+    "    .param .u64 p1,\n"
+    "    .param .u32 p2\n"
+    ")\n"
+    "{\n"
+    "    .reg .pred %p<4>;\n"
+    "    .reg .f32 %f<24>;\n"
+    "    .reg .b32 %r<16>;\n"
+    "    .reg .b64 %rd<8>;\n"
+    "    ld.param.u64 %rd1, [p0];\n"
+    "    ld.param.u64 %rd2, [p1];\n"
+    "    ld.param.u32 %r1, [p2];\n"
+    "    mov.u32 %r2, %ctaid.x;\n"
+    "    mov.u32 %r3, %ntid.x;\n"
+    "    mov.u32 %r4, %tid.x;\n"
+    "    mad.lo.s32 %r5, %r2, %r3, %r4;\n"
+    "    setp.ge.s32 %p1, %r5, %r1;\n"
+    "    @%p1 bra $L_end;\n"
+    "    cvta.to.global.u64 %rd3, %rd1;\n"
+    "    cvta.to.global.u64 %rd4, %rd2;\n"
+    "    mul.wide.s32 %rd5, %r5, 4;\n"
+    "    add.s64 %rd3, %rd3, %rd5;\n"
+    "    ld.global.f32 %f1, [%rd3];\n"
+    "    sin.approx.f32 %f2, %f1;\n"
+    "    cos.approx.f32 %f3, %f1;\n"
+    "    neg.f32 %f4, %f1;\n"
+    "    mul.f32 %f5, %f4, 0f3FB8AA3B;\n"
+    "    ex2.approx.f32 %f6, %f5;\n"
+    "    add.f32 %f7, %f6, 0f3F800000;\n"
+    "    div.rn.f32 %f8, %f1, %f7;\n"
+    "    mul.wide.s32 %rd6, %r5, 16;\n"
+    "    add.s64 %rd7, %rd4, %rd6;\n"
+    "    st.global.f32 [%rd7], %f2;\n"
+    "    st.global.f32 [%rd7+4], %f3;\n"
+    "    st.global.f32 [%rd7+8], %f8;\n"
+    "    st.global.f32 [%rd7+12], %f4;\n"
+    "$L_end:\n"
+    "    ret;\n"
+    "}\n";
+
+static const char *k_ineg_val =
+    ".version 9.0\n"
+    ".target sm_75\n"
+    ".address_size 64\n"
+    ".visible .entry ineg(\n"
+    "    .param .u64 q0,\n"
+    "    .param .u64 q1,\n"
+    "    .param .u32 q2\n"
+    ")\n"
+    "{\n"
+    "    .reg .pred %p<4>;\n"
+    "    .reg .b32 %r<12>;\n"
+    "    .reg .b64 %rd<8>;\n"
+    "    ld.param.u64 %rd1, [q0];\n"
+    "    ld.param.u64 %rd2, [q1];\n"
+    "    ld.param.u32 %r1, [q2];\n"
+    "    mov.u32 %r2, %ctaid.x;\n"
+    "    mov.u32 %r3, %ntid.x;\n"
+    "    mov.u32 %r4, %tid.x;\n"
+    "    mad.lo.s32 %r5, %r2, %r3, %r4;\n"
+    "    setp.ge.s32 %p1, %r5, %r1;\n"
+    "    @%p1 bra $L_end;\n"
+    "    cvta.to.global.u64 %rd3, %rd1;\n"
+    "    cvta.to.global.u64 %rd4, %rd2;\n"
+    "    mul.wide.s32 %rd5, %r5, 4;\n"
+    "    add.s64 %rd3, %rd3, %rd5;\n"
+    "    add.s64 %rd4, %rd4, %rd5;\n"
+    "    ld.global.u32 %r6, [%rd3];\n"
+    "    neg.s32 %r7, %r6;\n"
+    "    st.global.u32 [%rd4], %r7;\n"
+    "$L_end:\n"
+    "    ret;\n"
+    "}\n";
+
 struct kernel { const char *name; const char *ptx; };
 
 static int validate_kernel(const struct kernel *k)
@@ -718,6 +836,17 @@ int main(void)
         { "softmax",    k_softmax_val },
         { "dequant",    k_dequant_val },
         { "rmsnorm",    k_rmsnorm_val },
+        { "predtest",   k_pred_val },
+        { "trig",       k_trig_val },
+        { "ineg",       k_ineg_val },
+        { "xf_matmul",  k_matmul },
+        { "xf_rmsnorm", k_rmsnorm },
+        { "xf_rope",    k_rope },
+        { "xf_scores",  k_scores },
+        { "xf_softmax", k_softmax },
+        { "xf_attn_v",  k_attn_v },
+        { "xf_silu",    k_silu },
+        { "xf_addv",    k_add },
     };
     const size_t nk = sizeof(kernels) / sizeof(kernels[0]);
 

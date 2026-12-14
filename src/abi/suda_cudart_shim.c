@@ -269,8 +269,9 @@ SUDA_API int cudaMemcpy(void *dst, const void *src, size_t count, int kind)
 
 SUDA_API int cudaMemset(void *devPtr, int value, size_t count)
 {
-    (void)devPtr; (void)value; (void)count;
-    return g_last_error = SUDA_CUDA_ERROR_INVALID_VALUE;
+    if (!cudart_ready())
+        return g_last_error = SUDA_CUDA_ERROR_INVALID_VALUE;
+    return g_last_error = (int)sudaMemset(devPtr, value, count);
 }
 
 SUDA_API int cudaDeviceSynchronize(void)

@@ -697,6 +697,47 @@ suda_result_t suda_vk_memcpy(void *dst, const void *src, size_t count, int kind)
     return SUDA_SUCCESS;
 }
 
+suda_result_t suda_vk_memset(void *dptr, int value, size_t count)
+{
+    if (!dptr || count == 0)
+        return SUDA_ERROR_INVALID_VALUE;
+    if (!g_vk_initialized)
+        return SUDA_ERROR_NOT_INITIALIZED;
+
+    suda_mem_obj_t *mobj = (suda_mem_obj_t *)dptr;
+    if (mobj->magic != SUDA_MEM_MAGIC)
+        return SUDA_ERROR_INVALID_VALUE;
+    if (count > mobj->size)
+        return SUDA_ERROR_INVALID_VALUE;
+
+    if (mobj->host_visible) {
+        void *mapped = NULL;
+        if (g_vk.vkMapMemory(g_vk_device, mobj->vk_memory, 0, count, 0,
+                             &mapped) != VK_SUCCESS)
+            return SUDA_ERROR_MAP_FAILED;
+        memset(mapped, value, count);
+        if (!mobj->host_coherent) {
+            VkMappedMemoryRange mr = {
+                .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+                .memory = mobj->vk_memory,
+                .offset = 0,
+                .size = count,
+            };
+            g_vk.vkFlushMappedMemoryRanges(g_vk_device, 1, &mr);
+        }
+        g_vk.vkUnmapMemory(g_vk_device, mobj->vk_memory);
+        return SUDA_SUCCESS;
+    }
+
+    void *stage = malloc(count);
+    if (!stage)
+        return SUDA_ERROR_OUT_OF_MEMORY;
+    memset(stage, value, count);
+    suda_result_t r = vk_copy_host_to_device(mobj, stage, count);
+    free(stage);
+    return r;
+}
+
 /* =========================================================================
  * Module / function loading
  * ========================================================================= */

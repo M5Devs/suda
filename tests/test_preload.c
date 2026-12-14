@@ -156,6 +156,78 @@ int main(void)
     printf("preload classic launch:  %d/%d correct\n", N - bad, N);
     if (bad) fails++;
 
+    /* cudaMemset + D2H verify. */
+    {
+        const int MB = 1024;
+        unsigned char *back = malloc(MB);
+        void *dz = NULL;
+        if (cudaMalloc(&dz, MB) != 0) {
+            fprintf(stderr, "FAIL: cudaMalloc memset\n");
+            fails++;
+        } else {
+            if (cudaMemset(dz, 0xAB, MB) != 0) {
+                fprintf(stderr, "FAIL: cudaMemset\n");
+                fails++;
+            }
+            cudaMemcpy(back, dz, MB, 2); /* D2H */
+            int mb = 0;
+            for (int i = 0; i < MB; i++) if (back[i] != 0xAB) mb++;
+            printf("cudaMemset: %d/%d bytes 0xAB\n", MB - mb, MB);
+            if (mb) fails++;
+            cudaFree(dz);
+        }
+        free(back);
+    }
+
+    /* cudaMemcpy D2D. */
+    {
+        void *dw = NULL;
+        if (cudaMalloc(&dw, sizeof(float) * N) != 0) {
+            fprintf(stderr, "FAIL: cudaMalloc d2d\n");
+            fails++;
+        } else {
+            if (cudaMemcpy(dw, dx, sizeof(float) * N, 3) != 0) {
+                fprintf(stderr, "FAIL: cudaMemcpy D2D\n");
+                fails++;
+            }
+            for (int i = 0; i < N; i++) y[i] = -1.0f;
+            cudaMemcpy(y, dw, sizeof(float) * N, 2); /* D2H */
+            int db = 0;
+            for (int i = 0; i < N; i++) if (fabsf(y[i] - x[i]) > 1e-6f) db++;
+            printf("cudaMemcpy D2D: %d/%d correct\n", N - db, N);
+            if (db) fails++;
+            cudaFree(dw);
+        }
+    }
+
+    /* Sequential launches with a different buffer size. */
+    {
+        const int N2 = 4096, G2 = (N2 + BLOCK - 1) / BLOCK;
+        float *x2 = malloc(sizeof(float) * N2), *y2 = malloc(sizeof(float) * N2);
+        for (int i = 0; i < N2; i++) { x2[i] = (float)(i % 53) * 0.25f; y2[i] = -1.0f; }
+        void *dx2 = NULL, *dy2 = NULL;
+        if (cudaMalloc(&dx2, sizeof(float) * N2) != 0 ||
+            cudaMalloc(&dy2, sizeof(float) * N2) != 0) {
+            fprintf(stderr, "FAIL: cudaMalloc N2\n");
+            fails++;
+        } else {
+            cudaMemcpy(dx2, x2, sizeof(float) * N2, 1);
+            int n2 = N2;
+            void *args2[] = { &dx2, &dy2, (void *)&n2 };
+            suda_dim3 g2 = { (unsigned)G2, 1, 1 }, b2 = { BLOCK, 1, 1 };
+            int rc2 = __cudaLaunchKernel(kernel, g2, b2, args2, 0, NULL);
+            if (rc2 != 0) { fprintf(stderr, "FAIL: launch N2 rc=%d\n", rc2); fails++; }
+            if (cudaDeviceSynchronize() != 0) { fprintf(stderr, "FAIL: sync N2\n"); fails++; }
+            cudaMemcpy(y2, dy2, sizeof(float) * N2, 2);
+            int sb = 0;
+            for (int i = 0; i < N2; i++) if (fabsf(y2[i] - x2[i] * 2.0f) > 1e-5f) sb++;
+            printf("sequential launch N=%d: %d/%d correct\n", N2, N2 - sb, N2);
+            if (sb) fails++;
+            cudaFree(dx2); cudaFree(dy2);
+        }
+        free(x2); free(y2);
+    }
+
     cudaFree(dx); cudaFree(dy);
     free(x); free(y); free(fb);
 

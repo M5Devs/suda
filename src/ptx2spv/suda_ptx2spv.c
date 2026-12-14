@@ -48,6 +48,7 @@ enum {
     OP_UCONVERT = 113, OP_SCONVERT = 114,
     OP_IADD = 128, OP_FADD = 129, OP_ISUB = 130, OP_FSUB = 131,
     OP_IMUL = 132, OP_FMUL = 133,
+    OP_SNEGATE = 126, OP_FNEGATE = 127,
     OP_SHIFT_RIGHT_LOGICAL = 194, OP_SHIFT_LEFT_LOGICAL = 196,
     OP_SHIFT_RIGHT_ARITHMETIC = 195,
     OP_LOGICAL_NOT_EQUAL = 165, OP_LOGICAL_OR = 166, OP_LOGICAL_AND = 167,
@@ -278,7 +279,7 @@ typedef enum {
     OPK_IADD, OPK_ISUB, OPK_IMUL, OPK_IMAD, OPK_MUL_WIDE, OPK_CVTA,
     OPK_BAR, OPK_RET, OPK_BRA, OPK_LABEL,
     OPK_BITOP, OPK_PREDOP, OPK_ATOM_ADD, OPK_UNARY_F, OPK_BINARY_F, OPK_FDIV,
-    OPK_I2F, OPK_F2I
+    OPK_I2F, OPK_F2I, OPK_FNEG, OPK_INEG
 } ptx_opkind_t;
 
 /* Sub-word load kind stored in ptx_instr.cmp (0 = full 32-bit word). */
@@ -840,14 +841,23 @@ static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
         produced = 1;
     } else if (strncmp(mn, "ex2.", 4) == 0 || strncmp(mn, "lg2.", 4) == 0 ||
                strncmp(mn, "rsqrt.", 6) == 0 || strncmp(mn, "sqrt.", 5) == 0 ||
+               strncmp(mn, "sin.", 4) == 0 || strncmp(mn, "cos.", 4) == 0 ||
                strncmp(mn, "abs.f32", 7) == 0) {
         in->kind = OPK_UNARY_F;
         if (strncmp(mn, "ex2.", 4) == 0) in->cmp = 29;        /* Exp2 */
         else if (strncmp(mn, "lg2.", 4) == 0) in->cmp = 30;   /* Log2 */
         else if (strncmp(mn, "rsqrt.", 6) == 0) in->cmp = 32; /* InverseSqrt */
         else if (strncmp(mn, "sqrt.", 5) == 0) in->cmp = 31;  /* Sqrt */
+        else if (strncmp(mn, "sin.", 4) == 0) in->cmp = 13;   /* Sin */
+        else if (strncmp(mn, "cos.", 4) == 0) in->cmp = 14;   /* Cos */
         else in->cmp = 4;                                     /* FAbs */
         if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], RT_F32);
+        if (n >= 3) { in->src[0] = ptx_resolve_src(pg, tok[2]); in->src_count = 1; }
+        produced = 1;
+    } else if (strncmp(mn, "neg.", 4) == 0) {
+        in->kind = (strstr(mn, "f32") || strstr(mn, "f64")) ? OPK_FNEG : OPK_INEG;
+        if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1],
+                                              in->kind == OPK_FNEG ? RT_F32 : RT_I32);
         if (n >= 3) { in->src[0] = ptx_resolve_src(pg, tok[2]); in->src_count = 1; }
         produced = 1;
     } else if (strncmp(mn, "max.f32", 7) == 0 || strncmp(mn, "min.f32", 7) == 0) {
@@ -1782,6 +1792,20 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
         sw_set_dst(w, in->dst_reg, res);
         break;
     }
+    case OPK_FNEG: {
+        uint32_t a = sw_src_float(w, &in->src[0]);
+        uint32_t res = sw_id(w);
+        sw_emit3(w, OP_FNEGATE, w->id_float, res, a);
+        sw_set_dst(w, in->dst_reg, res);
+        break;
+    }
+    case OPK_INEG: {
+        uint32_t a = sw_src_uint(w, &in->src[0]);
+        uint32_t res = sw_id(w);
+        sw_emit3(w, OP_SNEGATE, w->id_uint, res, a);
+        sw_set_dst(w, in->dst_reg, res);
+        break;
+    }
     case OPK_ADD:
     case OPK_SUB:
     case OPK_MUL: {
@@ -1957,14 +1981,32 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
     }
 }
 
+static uint32_t sw_reg_type_id(sw_t *w, int type);
+
 /* Emit a selection block containing one-or-more instructions with the same
- * predicate guard, then continue in a fresh merge block. */
+ * predicate guard, then continue in a fresh merge block.  Registers written
+ * inside the guarded region get an OpPhi at the merge so the value is defined
+ * on both the taken and the not-taken path (predicated value ops must not
+ * execute unconditionally; predicated stores stay guarded). */
 static void sw_emit_guarded(sw_t *w, int pred, int invert,
                             int start, int end)
 {
+    ptx_program_t *pg = w->pg;
     uint32_t merge = sw_id(w);
     uint32_t exec = sw_id(w);
-    uint32_t cond = w->pg->regs[pred].id;
+    uint32_t cond = pg->regs[pred].id;
+    uint32_t pre_block = w->cur_block;
+
+    int cand[MAX_REGS], ncand = 0;
+    for (int i = start; i < end; i++) {
+        int r = pg->insts[i].dst_reg;
+        if (r < 0) continue;
+        int dup = 0;
+        for (int k = 0; k < ncand; k++) if (cand[k] == r) { dup = 1; break; }
+        if (!dup && ncand < MAX_REGS) cand[ncand++] = r;
+    }
+    uint32_t pre[MAX_REGS];
+    for (int k = 0; k < ncand; k++) pre[k] = pg->regs[cand[k]].id;
 
     sw_emit2(w, OP_SELECTION_MERGE, merge, 0);
     if (invert)
@@ -1973,16 +2015,40 @@ static void sw_emit_guarded(sw_t *w, int pred, int invert,
         sw_emit3(w, OP_BRANCH_CONDITIONAL, cond, exec, merge);
 
     sw_emit(w, OP_LABEL, 1, &exec);
-    int only_ret = (end - start == 1 && w->pg->insts[start].kind == OPK_RET);
+    w->cur_block = exec;
+    int only_ret = (end - start == 1 && pg->insts[start].kind == OPK_RET);
     if (only_ret) {
         sw_emit(w, OP_RETURN, 0, NULL);
+        w->terminated = 1;
     } else {
         for (int i = start; i < end; i++)
-            sw_emit_instr(w, &w->pg->insts[i]);
+            sw_emit_instr(w, &pg->insts[i]);
         sw_emit(w, OP_BRANCH, 1, &merge);
     }
+    uint32_t execv[MAX_REGS];
+    for (int k = 0; k < ncand; k++) execv[k] = pg->regs[cand[k]].id;
+
     sw_emit(w, OP_LABEL, 1, &merge);
     w->cur_block = merge;
+    if (only_ret) {
+        for (int k = 0; k < ncand; k++) pg->regs[cand[k]].id = pre[k];
+        return;
+    }
+    for (int k = 0; k < ncand; k++) {
+        int r = cand[k];
+        uint32_t pv = pre[k];
+        if (!pv) {
+            if (pg->regs[r].type == RT_F32) pv = sw_const_float(w, 0.0f);
+            else if (pg->regs[r].type == RT_I32) pv = sw_const_uint(w, 0);
+            else continue;   /* I64/PRED undefined-before-guard: skip (rare) */
+        }
+        uint32_t ev = execv[k] ? execv[k] : pv;
+        uint32_t phi = sw_id(w);
+        uint32_t o[6] = { sw_reg_type_id(w, pg->regs[r].type), phi,
+                          pv, pre_block, ev, exec };
+        sw_emit(w, OP_PHI, 6, o);
+        pg->regs[r].id = phi;
+    }
 }
 
 static uint32_t sw_reg_type_id(sw_t *w, int type)
