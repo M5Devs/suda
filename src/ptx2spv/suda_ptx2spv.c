@@ -1936,10 +1936,12 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
         uint32_t a = sw_src_float(w, &in->src[0]);
         uint32_t b = sw_src_float(w, &in->src[1]);
         uint32_t c = sw_src_float(w, &in->src[2]);
-        uint32_t t = sw_id(w);
-        sw_emit4(w, OP_FMUL, w->id_float, t, a, b);
         uint32_t res = sw_id(w);
-        sw_emit4(w, OP_FADD, w->id_float, res, t, c);
+        /* Emit a single fused Fma (GLSL.std.450 #50) rather than a split
+         * mul+add: it is more accurate and resists driver reassociation that
+         * would otherwise break nvcc's float32-rounding expf bit-trick. */
+        uint32_t o[7] = { w->id_float, res, w->id_glsl, 50 /*Fma*/, a, b, c };
+        sw_emit(w, OP_EXT_INST, 7, o);
         sw_set_dst(w, in->dst_reg, res);
         break;
     }
