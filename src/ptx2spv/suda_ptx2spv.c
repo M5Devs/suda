@@ -48,6 +48,7 @@ enum {
     OP_UCONVERT = 113, OP_SCONVERT = 114,
     OP_IADD = 128, OP_FADD = 129, OP_ISUB = 130, OP_FSUB = 131,
     OP_IMUL = 132, OP_FMUL = 133,
+    OP_SNEGATE = 126, OP_FNEGATE = 127,
     OP_SHIFT_RIGHT_LOGICAL = 194, OP_SHIFT_LEFT_LOGICAL = 196,
     OP_SHIFT_RIGHT_ARITHMETIC = 195,
     OP_LOGICAL_NOT_EQUAL = 165, OP_LOGICAL_OR = 166, OP_LOGICAL_AND = 167,
@@ -278,7 +279,7 @@ typedef enum {
     OPK_IADD, OPK_ISUB, OPK_IMUL, OPK_IMAD, OPK_MUL_WIDE, OPK_CVTA,
     OPK_BAR, OPK_RET, OPK_BRA, OPK_LABEL,
     OPK_BITOP, OPK_PREDOP, OPK_ATOM_ADD, OPK_UNARY_F, OPK_BINARY_F, OPK_FDIV,
-    OPK_I2F, OPK_F2I
+    OPK_I2F, OPK_F2I, OPK_FNEG, OPK_INEG
 } ptx_opkind_t;
 
 /* Sub-word load kind stored in ptx_instr.cmp (0 = full 32-bit word). */
@@ -840,14 +841,23 @@ static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
         produced = 1;
     } else if (strncmp(mn, "ex2.", 4) == 0 || strncmp(mn, "lg2.", 4) == 0 ||
                strncmp(mn, "rsqrt.", 6) == 0 || strncmp(mn, "sqrt.", 5) == 0 ||
+               strncmp(mn, "sin.", 4) == 0 || strncmp(mn, "cos.", 4) == 0 ||
                strncmp(mn, "abs.f32", 7) == 0) {
         in->kind = OPK_UNARY_F;
         if (strncmp(mn, "ex2.", 4) == 0) in->cmp = 29;        /* Exp2 */
         else if (strncmp(mn, "lg2.", 4) == 0) in->cmp = 30;   /* Log2 */
         else if (strncmp(mn, "rsqrt.", 6) == 0) in->cmp = 32; /* InverseSqrt */
         else if (strncmp(mn, "sqrt.", 5) == 0) in->cmp = 31;  /* Sqrt */
+        else if (strncmp(mn, "sin.", 4) == 0) in->cmp = 13;   /* Sin */
+        else if (strncmp(mn, "cos.", 4) == 0) in->cmp = 14;   /* Cos */
         else in->cmp = 4;                                     /* FAbs */
         if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], RT_F32);
+        if (n >= 3) { in->src[0] = ptx_resolve_src(pg, tok[2]); in->src_count = 1; }
+        produced = 1;
+    } else if (strncmp(mn, "neg.", 4) == 0) {
+        in->kind = (strstr(mn, "f32") || strstr(mn, "f64")) ? OPK_FNEG : OPK_INEG;
+        if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1],
+                                              in->kind == OPK_FNEG ? RT_F32 : RT_I32);
         if (n >= 3) { in->src[0] = ptx_resolve_src(pg, tok[2]); in->src_count = 1; }
         produced = 1;
     } else if (strncmp(mn, "max.f32", 7) == 0 || strncmp(mn, "min.f32", 7) == 0) {
@@ -1779,6 +1789,20 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
         uint32_t res = sw_id(w);
         sw_emit3(w, in->signed_op ? OP_CONVERT_FTO_S : OP_CONVERT_FTO_U,
                  w->id_uint, res, a);
+        sw_set_dst(w, in->dst_reg, res);
+        break;
+    }
+    case OPK_FNEG: {
+        uint32_t a = sw_src_float(w, &in->src[0]);
+        uint32_t res = sw_id(w);
+        sw_emit3(w, OP_FNEGATE, w->id_float, res, a);
+        sw_set_dst(w, in->dst_reg, res);
+        break;
+    }
+    case OPK_INEG: {
+        uint32_t a = sw_src_uint(w, &in->src[0]);
+        uint32_t res = sw_id(w);
+        sw_emit3(w, OP_SNEGATE, w->id_uint, res, a);
         sw_set_dst(w, in->dst_reg, res);
         break;
     }
