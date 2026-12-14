@@ -45,7 +45,7 @@ treated as errors.
 make test
 ```
 
-This builds and runs 24 tests:
+This builds and runs 25 tests:
 
 * `tests/test_vector_add` — end-to-end PTX → SPIR-V → Vulkan Vector Add.
 * `tests/test_vulkan_smoke` — Vulkan device-enumeration smoke test.
@@ -65,6 +65,8 @@ This builds and runs 24 tests:
 * `tests/test_fatbin`, `test_preload` — fatbin parsing and `LD_PRELOAD` shim.
 * `tests/test_multifunc_ptx` — multiple `.entry` kernels in one module.
 * `tests/test_shared_nvcc` — nvcc-style `.shared .b8 name[N]` round-trip.
+* `tests/test_local_vec` — nvcc-style `.local` private depot (`.local`/`ld.local`/
+  `st.local`) round-trip plus `.v2`/`.v4` vectorised global/shared loads/stores.
 
 ## Quick Start / Usage
 
@@ -133,6 +135,7 @@ All contributions must follow the strict rules in `AGENTS.md`:
 | **0.5 (memory model)** | Device allocation, H2D/D2H/D2D copies, streams, events, synchronization. | ✅ Done |
 | **0.6 (predication, trig, transformer)** | General predication (OpPhi dominance), `sin`/`cos`/`silu` trig intrinsics, and an end-to-end tiny Llama transformer forward pass; a live unmodified `nvcc` binary runs via `LD_PRELOAD` (512/512, max\|err\|=0 on a Tesla T4). | ✅ Done |
 | **0.7 (multi-function modules)** | Multiple kernels per fatbin/module, transparent zstd/LZ4 PTX decompression, and per-entry SPIR-V lowering — the one-kernel-per-TU limitation is gone. An unmodified 8-kernel `nvcc` `transformer.cu` (single TU, no special flags) runs end-to-end (512/512, max\|err\|=8.94e-08 on a Tesla T4). | ✅ Done |
+| **0.8 (local memory + vectorized ld/st)** | Per-thread private `.local` depot (`__local_depot`/`%SPL` + `add.s64` provenance; `ld.local`/`st.local` for u8/s8/u16/s16/u32/s32/f32/u64) and `.v2`/`.v4` vectorised loads/stores (f32/u32, global + shared). Every emitted binary passes `spirv-val`, and the full suite runs clean on llvmpipe under `VK_LAYER_KHRONOS_validation` with 0 VUID errors. | ✅ Done |
 | **1.0 (beta)** | Vector Add end-to-end on AMD/Intel/legacy NVIDIA, bounded in-memory shader cache, CI with `spirv-val`. | ⏳ Planned |
 
 ### Milestone 0.3 — implemented

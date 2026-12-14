@@ -74,7 +74,8 @@ enum {
     DEC_BUILTIN = 11, DEC_BINDING = 33, DEC_DESCRIPTOR_SET = 34, DEC_OFFSET = 35
 };
 
-enum { SC_UNIFORM = 2, SC_INPUT = 1, SC_WORKGROUP = 4, SC_STORAGE_BUFFER = 12 };
+enum { SC_UNIFORM = 2, SC_INPUT = 1, SC_WORKGROUP = 4, SC_FUNCTION = 7,
+       SC_STORAGE_BUFFER = 12 };
 
 enum {
     BUILTIN_NUM_WORKGROUPS      = 24,  /* %nctaid */
@@ -275,6 +276,7 @@ suda_result_t suda_ptx2spv_parse_signature(const char *ptx_source,
 typedef enum {
     OPK_NONE = 0,
     OPK_LD_GLOBAL, OPK_ST_GLOBAL, OPK_LD_SHARED, OPK_ST_SHARED,
+    OPK_LD_LOCAL, OPK_ST_LOCAL,
     OPK_LD_PARAM, OPK_MOV, OPK_SETP, OPK_ADD, OPK_SUB, OPK_MUL, OPK_FMA,
     OPK_IADD, OPK_ISUB, OPK_IMUL, OPK_IMAD, OPK_MUL_WIDE, OPK_CVTA,
     OPK_BAR, OPK_RET, OPK_BRA, OPK_LABEL,
@@ -338,6 +340,8 @@ typedef struct ptx_instr {
     int          src_count;
     ptx_addr_t   addr;
     int          cmp;
+    int          vec_count;  /* .v2/.v4 element count (0 = scalar) */
+    int          vec_reg[4]; /* tuple register indices (dst for load, src for store) */
     int          label;      /* target label id for OPK_BRA */
     char         label_name[32];
 } ptx_instr_t;
@@ -370,6 +374,9 @@ typedef struct ptx_program {
     int          reg_count;
     ptx_shared_t shared[MAX_VARS];
     int          shared_count;
+    unsigned     local_bytes;   /* total .local per-thread depot size (bytes) */
+    struct { char name[32]; unsigned base; } local_sym[MAX_VARS];
+    int          local_sym_count;
     ptx_instr_t  insts[MAX_INSTRS];
     int          inst_count;
 } ptx_program_t;
@@ -425,6 +432,15 @@ static int ptx_shared_find(ptx_program_t *pg, const char *name)
         if (strcmp(pg->shared[i].name, name) == 0)
             return i;
     return -1;
+}
+
+/* Byte base offset of a named `.local` depot symbol (0 if unknown). */
+static unsigned ptx_local_base(ptx_program_t *pg, const char *name)
+{
+    for (int i = 0; i < pg->local_sym_count; i++)
+        if (strcmp(pg->local_sym[i].name, name) == 0)
+            return pg->local_sym[i].base;
+    return 0;
 }
 
 static int ptx_param_find(const suda_ptx_signature_t *sig, const char *name)
@@ -665,6 +681,36 @@ static int ptx_cmp_opcode(const char *mn)
     return -1;
 }
 
+/* Fill in->vec_reg[]/vec_count from a `{ %r0, %r1, ... }` tuple operand.
+ * A scalar instruction (no braces) yields vec_count == 0. */
+static void ptx_parse_vec_tuple(ptx_program_t *pg, ptx_instr_t *in,
+                                char **tok, int n, int reg_type)
+{
+    int b0 = -1, b1 = -1;
+    for (int k = 0; k < n; k++)
+        if (strcmp(tok[k], "{") == 0) { b0 = k; break; }
+    if (b0 < 0) { in->vec_count = 0; return; }
+    for (int k = b0 + 1; k < n; k++)
+        if (strcmp(tok[k], "}") == 0) { b1 = k; break; }
+    int vi = 0;
+    if (b1 > b0) {
+        for (int k = b0 + 1; k < b1 && vi < 4; k++)
+            if (tok[k][0] == '%')
+                in->vec_reg[vi++] = ptx_reg_get(pg, tok[k], reg_type);
+    }
+    in->vec_count = (vi >= 2) ? vi : 0;
+}
+
+/* Locate the `[ ... ]` address operand. */
+static void ptx_find_brackets(char **tok, int n, int *lb, int *rb)
+{
+    *lb = -1; *rb = -1;
+    for (int k = 0; k < n; k++) {
+        if (strcmp(tok[k], "[") == 0) *lb = k;
+        else if (strcmp(tok[k], "]") == 0) { *rb = k; break; }
+    }
+}
+
 static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
                           int pred_reg, int pred_invert)
 {
@@ -700,23 +746,20 @@ static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
         else if (strstr(mn, ".s8"))  in->cmp = SW_S8;
         else if (strstr(mn, ".u16")) in->cmp = SW_U16;
         else if (strstr(mn, ".s16")) in->cmp = SW_S16;
-        if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], dst_type);
-        for (int k = 2; k < n; k++) {
-            if (strcmp(tok[k], "[") == 0) lb = k;
-            else if (strcmp(tok[k], "]") == 0) { rb = k; break; }
-        }
+        ptx_parse_vec_tuple(pg, in, tok, n, dst_type);
+        if (!in->vec_count && n >= 2)
+            in->dst_reg = ptx_reg_get(pg, tok[1], dst_type);
+        ptx_find_brackets(tok, n, &lb, &rb);
         if (lb >= 0 && rb > lb)
             ptx_parse_addr(pg, &in->addr, tok + lb + 1, rb - lb - 1);
         produced = 1;
     } else if (strncmp(mn, "st.global.", 10) == 0) {
         in->kind = OPK_ST_GLOBAL;
-        for (int k = 1; k < n; k++) {
-            if (strcmp(tok[k], "[") == 0) lb = k;
-            else if (strcmp(tok[k], "]") == 0) { rb = k; break; }
-        }
+        ptx_parse_vec_tuple(pg, in, tok, n, dst_type);
+        ptx_find_brackets(tok, n, &lb, &rb);
         if (lb >= 0 && rb > lb)
             ptx_parse_addr(pg, &in->addr, tok + lb + 1, rb - lb - 1);
-        if (rb >= 0 && rb + 1 < n) {
+        if (!in->vec_count && rb >= 0 && rb + 1 < n) {
             in->src[0] = ptx_resolve_src(pg, tok[rb + 1]);
             in->src_count = 1;
         }
@@ -727,6 +770,31 @@ static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
         else if (strstr(mn, ".s8"))  in->cmp = SW_S8;
         else if (strstr(mn, ".u16")) in->cmp = SW_U16;
         else if (strstr(mn, ".s16")) in->cmp = SW_S16;
+        ptx_parse_vec_tuple(pg, in, tok, n, dst_type);
+        if (!in->vec_count && n >= 2)
+            in->dst_reg = ptx_reg_get(pg, tok[1], dst_type);
+        ptx_find_brackets(tok, n, &lb, &rb);
+        if (lb >= 0 && rb > lb)
+            ptx_parse_addr(pg, &in->addr, tok + lb + 1, rb - lb - 1);
+        produced = 1;
+    } else if (strncmp(mn, "st.shared.", 10) == 0) {
+        in->kind = OPK_ST_SHARED;
+        ptx_parse_vec_tuple(pg, in, tok, n, dst_type);
+        ptx_find_brackets(tok, n, &lb, &rb);
+        if (lb >= 0 && rb > lb)
+            ptx_parse_addr(pg, &in->addr, tok + lb + 1, rb - lb - 1);
+        if (!in->vec_count && rb >= 0 && rb + 1 < n) {
+            in->src[0] = ptx_resolve_src(pg, tok[rb + 1]);
+            in->src_count = 1;
+        }
+        produced = 1;
+    } else if (strncmp(mn, "ld.local.", 9) == 0) {
+        in->kind = OPK_LD_LOCAL;
+        if (strstr(mn, ".u8"))       in->cmp = SW_U8;
+        else if (strstr(mn, ".s8"))  in->cmp = SW_S8;
+        else if (strstr(mn, ".u16")) in->cmp = SW_U16;
+        else if (strstr(mn, ".s16")) in->cmp = SW_S16;
+        if (pg->local_bytes == 0) pg->local_bytes = 64;
         if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], dst_type);
         for (int k = 2; k < n; k++) {
             if (strcmp(tok[k], "[") == 0) lb = k;
@@ -735,8 +803,9 @@ static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
         if (lb >= 0 && rb > lb)
             ptx_parse_addr(pg, &in->addr, tok + lb + 1, rb - lb - 1);
         produced = 1;
-    } else if (strncmp(mn, "st.shared.", 10) == 0) {
-        in->kind = OPK_ST_SHARED;
+    } else if (strncmp(mn, "st.local.", 9) == 0) {
+        in->kind = OPK_ST_LOCAL;
+        if (pg->local_bytes == 0) pg->local_bytes = 64;
         for (int k = 1; k < n; k++) {
             if (strcmp(tok[k], "[") == 0) lb = k;
             else if (strcmp(tok[k], "]") == 0) { rb = k; break; }
@@ -968,6 +1037,8 @@ static int ptx_parse_stmt(ptx_program_t *pg, char **tok, int n,
         produced = 1;
     } else if (strncmp(mn, "cvta.to.global", 14) == 0 ||
                strncmp(mn, "cvta.to.shared", 14) == 0 ||
+               strncmp(mn, "cvta.to.local", 13) == 0 ||
+               strncmp(mn, "cvta.local", 10) == 0 ||
                strncmp(mn, "cvta.global", 11) == 0) {
         in->kind = OPK_CVTA;
         if (n >= 2) in->dst_reg = ptx_reg_get(pg, tok[1], RT_I64);
@@ -1019,6 +1090,33 @@ static void ptx_parse_shared_decl(ptx_program_t *pg, char **tok, int n)
     }
 }
 
+/* Parse a `.local` declaration: `.local [.align N] .b8 name[K];`.
+ * Each depot gets a 4-byte-aligned base offset within the single private
+ * depot array; the total size accumulates in pg->local_bytes. */
+static void ptx_parse_local_decl(ptx_program_t *pg, char **tok, int n)
+{
+    int k = 1;                       /* skip ".local" */
+    if (k < n && strcmp(tok[k], ".align") == 0)
+        k += 2;
+    if (k + 1 >= n)
+        return;
+    const char *type = tok[k++];
+    const char *name = tok[k++];
+    unsigned count = 1;
+    if (k < n && strcmp(tok[k], "[") == 0 && k + 1 < n)
+        count = (unsigned)strtoul(tok[k + 1], NULL, 0);
+    if (count == 0)
+        count = 1;
+    unsigned bytes = (strstr(type, "b8") != NULL) ? count : count * 4;
+    unsigned base = (pg->local_bytes + 3u) & ~3u;
+    pg->local_bytes = base + bytes;
+    if (pg->local_sym_count < MAX_VARS) {
+        snprintf(pg->local_sym[pg->local_sym_count].name, 32, "%s", name);
+        pg->local_sym[pg->local_sym_count].base = base;
+        pg->local_sym_count++;
+    }
+}
+
 static suda_result_t ptx_parse_program(const char *ptx, const char *entry,
                                        ptx_program_t *pg)
 {
@@ -1050,6 +1148,22 @@ static suda_result_t ptx_parse_program(const char *ptx, const char *entry,
         i++;
     }
 
+    /* Module-prologue .local declarations (per-thread private depot). */
+    i = 0;
+    while (i < lx.count && strcmp(lx.tokens[i].text, ".entry") != 0) {
+        if (strcmp(lx.tokens[i].text, ".local") == 0) {
+            char *stok[16];
+            int sn = 0;
+            size_t j = i;
+            while (j < lx.count && strcmp(lx.tokens[j].text, ";") != 0 && sn < 16)
+                stok[sn++] = lx.tokens[j++].text;
+            ptx_parse_local_decl(pg, stok, sn);
+            i = (j < lx.count) ? j + 1 : j;
+            continue;
+        }
+        i++;
+    }
+
     /* Locate the named entry's body (skip other .entry blocks in a
      * multi-kernel module). */
     i = 0;
@@ -1075,10 +1189,10 @@ static suda_result_t ptx_parse_program(const char *ptx, const char *entry,
 
     while (i < lx.count) {
         const char *t = lx.tokens[i].text;
-        if (strcmp(t, "}") == 0)
+        if (strcmp(t, "}") == 0 && stmt_n == 0)
             break;
 
-        if (strcmp(t, ";") == 0 || strcmp(t, "{") == 0) {
+        if (strcmp(t, ";") == 0 || (strcmp(t, "{") == 0 && stmt_n == 0)) {
             if (stmt_n > 0) {
                 int tlen = (int)strlen(stmt[0]);
                 if (stmt_n == 1 && tlen > 1 && stmt[0][tlen - 1] == ':') {
@@ -1100,6 +1214,8 @@ static suda_result_t ptx_parse_program(const char *ptx, const char *entry,
                         ptx_reg_get(pg, stmt[2], ptx_type_from_str(stmt[1]));
                 } else if (strcmp(stmt[0], ".shared") == 0) {
                     ptx_parse_shared_decl(pg, stmt, stmt_n);
+                } else if (strcmp(stmt[0], ".local") == 0) {
+                    ptx_parse_local_decl(pg, stmt, stmt_n);
                 } else {
                     ptx_parse_stmt(pg, stmt, stmt_n, guard_pred, guard_invert);
                 }
@@ -1193,6 +1309,12 @@ typedef struct sw {
     uint32_t id_sh_ptr[MAX_VARS];
     uint32_t id_sh_var[MAX_VARS];
 
+    /* Per-thread private depot (.local): Function-storage uint array. */
+    uint32_t id_ptr_fn_uint;   /* OpTypePointer Function %uint */
+    uint32_t id_local_arr;     /* OpTypeArray %uint %local_words */
+    uint32_t id_local_ptr;     /* OpTypePointer Function %local_arr */
+    uint32_t id_local_var;     /* OpVariable (Function) */
+
     uint32_t id_entry;
 
     struct { uint32_t value; uint32_t id; } uconst[192];
@@ -1265,14 +1387,21 @@ static void sw_emit_constants(sw_t *w)
     UADD(w->bz);
     int need_barrier = 0;
     int need_subword = 0;
+    int need_vec = 0;
+    int need_local = 0;
     for (int i = 0; i < pg->inst_count; i++) {
         ptx_instr_t *in = &pg->insts[i];
         if (in->kind == OPK_BAR) need_barrier = 1;
-        if ((in->kind == OPK_LD_GLOBAL || in->kind == OPK_LD_SHARED) &&
+        if ((in->kind == OPK_LD_GLOBAL || in->kind == OPK_LD_SHARED ||
+             in->kind == OPK_LD_LOCAL || in->kind == OPK_ST_LOCAL) &&
             in->cmp != SW_NONE)
             need_subword = 1;
+        if (in->vec_count) need_vec = 1;
+        if (in->kind == OPK_LD_LOCAL || in->kind == OPK_ST_LOCAL)
+            need_local = 1;
         if (in->kind == OPK_LD_GLOBAL || in->kind == OPK_ST_GLOBAL ||
             in->kind == OPK_LD_SHARED || in->kind == OPK_ST_SHARED ||
+            in->kind == OPK_LD_LOCAL || in->kind == OPK_ST_LOCAL ||
             in->kind == OPK_ATOM_ADD) {
             for (int e = 0; e < in->addr.expr.n; e++)
                 if (in->addr.expr.items[e].kind == EX_LEAF_IMM)
@@ -1288,6 +1417,10 @@ static void sw_emit_constants(sw_t *w)
     }
     if (need_barrier) { UADD(2); UADD(BARRIER_SEMANTICS); }
     if (need_subword) { UADD(3); UADD(0xFF); UADD(0xFFFF); UADD(16); UADD(24); }
+    if (need_vec) { UADD(4); UADD(8); UADD(12); }
+    if (need_local || pg->local_bytes > 0) {
+        UADD(4); UADD(32); UADD((pg->local_bytes + 3u) / 4u);
+    }
     for (int s = 0; s < pg->shared_count; s++)
         UADD(pg->shared[s].count);
 
@@ -1585,11 +1718,200 @@ static uint32_t sw_subword_from_word(sw_t *w, uint32_t word, uint32_t byteoff,
     return res;
 }
 
+/* Scalar element load from a global (is_shared=0, base=binding) or shared
+ * (is_shared=1, base=shared index) uint array at the given byte offset. */
+static void sw_load_elem(sw_t *w, int is_shared, int base,
+                         uint32_t byteoff, int elem_is_float, int dst_reg)
+{
+    uint32_t c2 = sw_const_uint(w, 2);
+    uint32_t widx = sw_id(w);
+    sw_emit4(w, OP_SHIFT_RIGHT_LOGICAL, w->id_uint, widx, byteoff, c2);
+    uint32_t ptr = sw_id(w);
+    if (is_shared) {
+        uint32_t o[4] = { w->id_ptr_wg_uint, ptr, w->id_sh_var[base], widx };
+        sw_emit(w, OP_ACCESS_CHAIN, 4, o);
+    } else {
+        uint32_t c0 = sw_const_uint(w, 0);
+        uint32_t o[5] = { w->id_ptr_uniform_uint, ptr, w->id_buf_var[base], c0, widx };
+        sw_emit(w, OP_ACCESS_CHAIN, 5, o);
+    }
+    uint32_t uv = sw_id(w);
+    sw_emit3(w, OP_LOAD, w->id_uint, uv, ptr);
+    if (elem_is_float) {
+        uint32_t f = sw_id(w);
+        sw_emit3(w, OP_BITCAST, w->id_float, f, uv);
+        sw_set_dst(w, dst_reg, f);
+    } else {
+        sw_set_dst(w, dst_reg, uv);
+    }
+}
+
+/* Store one element into a global/shared uint array at a byte offset. */
+static void sw_store_elem(sw_t *w, int is_shared, int base,
+                          uint32_t byteoff, uint32_t val)
+{
+    uint32_t c2 = sw_const_uint(w, 2);
+    uint32_t widx = sw_id(w);
+    sw_emit4(w, OP_SHIFT_RIGHT_LOGICAL, w->id_uint, widx, byteoff, c2);
+    uint32_t ptr = sw_id(w);
+    if (is_shared) {
+        uint32_t o[4] = { w->id_ptr_wg_uint, ptr, w->id_sh_var[base], widx };
+        sw_emit(w, OP_ACCESS_CHAIN, 4, o);
+    } else {
+        uint32_t c0 = sw_const_uint(w, 0);
+        uint32_t o[5] = { w->id_ptr_uniform_uint, ptr, w->id_buf_var[base], c0, widx };
+        sw_emit(w, OP_ACCESS_CHAIN, 5, o);
+    }
+    sw_emit2(w, OP_STORE, ptr, val);
+}
+
+/* A tuple register's stored bits as a uint id (float regs are bitcast). */
+static uint32_t sw_reg_bits_u32(sw_t *w, int ridx)
+{
+    if (ridx < 0 || ridx >= w->pg->reg_count)
+        return sw_const_uint(w, 0);
+    ptx_reg_t *r = &w->pg->regs[ridx];
+    if (r->type == RT_F32) {
+        uint32_t f = r->id ? r->id : sw_const_float(w, 0.0f);
+        uint32_t u = sw_id(w);
+        sw_emit3(w, OP_BITCAST, w->id_uint, u, f);
+        return u;
+    }
+    return r->id ? r->id : sw_const_uint(w, 0);
+}
+
+/* Byte offset for a vector element i (base + i*4). */
+static uint32_t sw_vec_elem_off(sw_t *w, uint32_t base, int i)
+{
+    if (i == 0)
+        return base;
+    uint32_t off = sw_id(w);
+    sw_emit4(w, OP_IADD, w->id_uint, off, base, sw_const_uint(w, (uint32_t)(i * 4)));
+    return off;
+}
+
+/* Pointer to a 32-bit word of the private depot at byte offset. */
+static uint32_t sw_local_word_ptr(sw_t *w, uint32_t byteoff)
+{
+    uint32_t c2 = sw_const_uint(w, 2);
+    uint32_t widx = sw_id(w);
+    sw_emit4(w, OP_SHIFT_RIGHT_LOGICAL, w->id_uint, widx, byteoff, c2);
+    uint32_t ptr = sw_id(w);
+    uint32_t o[4] = { w->id_ptr_fn_uint, ptr, w->id_local_var, widx };
+    sw_emit(w, OP_ACCESS_CHAIN, 4, o);
+    return ptr;
+}
+
+/* ld.local.* : load from the private depot (u8/s8/u16/s16/u32/s32/f32/b32/u64). */
+static void sw_local_load(sw_t *w, ptx_instr_t *in)
+{
+    int b = -1, sh = -1;
+    uint32_t byteoff = sw_addr_byteoff(w, &in->addr, &b, &sh);
+    if (in->is64) {
+        uint32_t p0 = sw_local_word_ptr(w, byteoff);
+        uint32_t lo = sw_id(w);
+        sw_emit3(w, OP_LOAD, w->id_uint, lo, p0);
+        uint32_t off1 = sw_vec_elem_off(w, byteoff, 1);
+        uint32_t p1 = sw_local_word_ptr(w, off1);
+        uint32_t hi = sw_id(w);
+        sw_emit3(w, OP_LOAD, w->id_uint, hi, p1);
+        uint32_t lo64 = sw_id(w), hi64 = sw_id(w);
+        sw_emit3(w, OP_UCONVERT, w->id_u64, lo64, lo);
+        sw_emit3(w, OP_UCONVERT, w->id_u64, hi64, hi);
+        uint32_t sh32 = sw_const_uint(w, 32);
+        uint32_t hs = sw_id(w);
+        sw_emit4(w, OP_SHIFT_LEFT_LOGICAL, w->id_u64, hs, hi64, sh32);
+        uint32_t res = sw_id(w);
+        sw_emit4(w, OP_BITWISE_OR, w->id_u64, res, lo64, hs);
+        sw_set_dst(w, in->dst_reg, res);
+        return;
+    }
+    uint32_t ptr = sw_local_word_ptr(w, byteoff);
+    uint32_t uv = sw_id(w);
+    sw_emit3(w, OP_LOAD, w->id_uint, uv, ptr);
+    if (in->cmp != SW_NONE) {
+        sw_set_dst(w, in->dst_reg, sw_subword_from_word(w, uv, byteoff, in->cmp));
+    } else if (in->elem_is_float) {
+        uint32_t f = sw_id(w);
+        sw_emit3(w, OP_BITCAST, w->id_float, f, uv);
+        sw_set_dst(w, in->dst_reg, f);
+    } else {
+        sw_set_dst(w, in->dst_reg, uv);
+    }
+}
+
+/* st.local.* : store into the private depot (RMW for sub-word widths). */
+static void sw_local_store(sw_t *w, ptx_instr_t *in)
+{
+    int b = -1, sh = -1;
+    uint32_t byteoff = sw_addr_byteoff(w, &in->addr, &b, &sh);
+    if (in->is64) {
+        uint32_t v64 = sw_src_u64(w, &in->src[0]);
+        uint32_t p0 = sw_local_word_ptr(w, byteoff);
+        uint32_t lo = sw_id(w);
+        sw_emit3(w, OP_UCONVERT, w->id_uint, lo, v64);
+        sw_emit2(w, OP_STORE, p0, lo);
+        uint32_t off1 = sw_vec_elem_off(w, byteoff, 1);
+        uint32_t p1 = sw_local_word_ptr(w, off1);
+        uint32_t sh32 = sw_const_uint(w, 32);
+        uint32_t hs = sw_id(w);
+        sw_emit4(w, OP_SHIFT_RIGHT_LOGICAL, w->id_u64, hs, v64, sh32);
+        uint32_t hi = sw_id(w);
+        sw_emit3(w, OP_UCONVERT, w->id_uint, hi, hs);
+        sw_emit2(w, OP_STORE, p1, hi);
+        return;
+    }
+    uint32_t ptr = sw_local_word_ptr(w, byteoff);
+    uint32_t val;
+    if (in->elem_is_float) {
+        uint32_t f = sw_src_float(w, &in->src[0]);
+        val = sw_id(w);
+        sw_emit3(w, OP_BITCAST, w->id_uint, val, f);
+    } else {
+        val = sw_src_uint(w, &in->src[0]);
+    }
+    if (in->cmp != SW_NONE) {
+        /* Read-modify-write of a sub-word field within the 32-bit word. */
+        uint32_t mask = sw_const_uint(w, in->cmp == SW_U8 || in->cmp == SW_S8
+                                             ? 0xFFu : 0xFFFFu);
+        uint32_t c3 = sw_const_uint(w, 3);
+        uint32_t bmod = sw_id(w);
+        sw_emit4(w, OP_BITWISE_AND, w->id_uint, bmod, byteoff, c3);
+        uint32_t shl = sw_id(w);
+        sw_emit4(w, OP_SHIFT_LEFT_LOGICAL, w->id_uint, shl, bmod, c3);
+        uint32_t wmask = sw_id(w);
+        sw_emit4(w, OP_SHIFT_LEFT_LOGICAL, w->id_uint, wmask, mask, shl);
+        uint32_t inv = sw_id(w);
+        sw_emit3(w, OP_NOT, w->id_uint, inv, wmask);
+        uint32_t cur = sw_id(w);
+        sw_emit3(w, OP_LOAD, w->id_uint, cur, ptr);
+        uint32_t clr = sw_id(w);
+        sw_emit4(w, OP_BITWISE_AND, w->id_uint, clr, cur, inv);
+        uint32_t vm = sw_id(w);
+        sw_emit4(w, OP_BITWISE_AND, w->id_uint, vm, val, mask);
+        uint32_t vs = sw_id(w);
+        sw_emit4(w, OP_SHIFT_LEFT_LOGICAL, w->id_uint, vs, vm, shl);
+        uint32_t nw = sw_id(w);
+        sw_emit4(w, OP_BITWISE_OR, w->id_uint, nw, clr, vs);
+        sw_emit2(w, OP_STORE, ptr, nw);
+    } else {
+        sw_emit2(w, OP_STORE, ptr, val);
+    }
+}
+
 static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
 {
     switch (in->kind) {
     case OPK_LD_GLOBAL: {
         int b = -1, sh = -1;
+        if (in->vec_count) {
+            uint32_t base = sw_addr_byteoff(w, &in->addr, &b, &sh);
+            if (b < 0) b = 0;
+            for (int i = 0; i < in->vec_count; i++)
+                sw_load_elem(w, 0, b, sw_vec_elem_off(w, base, i),
+                             in->elem_is_float, in->vec_reg[i]);
+            break;
+        }
         if (in->cmp != SW_NONE) {
             uint32_t byteoff = sw_addr_byteoff(w, &in->addr, &b, &sh);
             if (b < 0) b = 0;
@@ -1625,6 +1947,14 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
     }
     case OPK_ST_GLOBAL: {
         int b = -1, sh = -1;
+        if (in->vec_count) {
+            uint32_t base = sw_addr_byteoff(w, &in->addr, &b, &sh);
+            if (b < 0) b = 0;
+            for (int i = 0; i < in->vec_count; i++)
+                sw_store_elem(w, 0, b, sw_vec_elem_off(w, base, i),
+                              sw_reg_bits_u32(w, in->vec_reg[i]));
+            break;
+        }
         uint32_t idx = sw_addr_index(w, &in->addr, &b, &sh);
         if (b < 0) b = 0;
         uint32_t c0 = sw_const_uint(w, 0);
@@ -1644,6 +1974,20 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
     }
     case OPK_LD_SHARED: {
         int b = -1, sh = -1;
+        if (in->vec_count) {
+            uint32_t base = sw_addr_byteoff(w, &in->addr, &b, &sh);
+            if (sh < 0) {
+                for (int i = 0; i < in->vec_count; i++)
+                    sw_set_dst(w, in->vec_reg[i],
+                               in->elem_is_float ? sw_const_float(w, 0.0f)
+                                                 : sw_const_uint(w, 0));
+                break;
+            }
+            for (int i = 0; i < in->vec_count; i++)
+                sw_load_elem(w, 1, sh, sw_vec_elem_off(w, base, i),
+                             in->elem_is_float, in->vec_reg[i]);
+            break;
+        }
         if (in->cmp != SW_NONE) {
             uint32_t byteoff = sw_addr_byteoff(w, &in->addr, &b, &sh);
             if (sh < 0) {
@@ -1685,6 +2029,14 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
     }
     case OPK_ST_SHARED: {
         int b = -1, sh = -1;
+        if (in->vec_count) {
+            uint32_t base = sw_addr_byteoff(w, &in->addr, &b, &sh);
+            if (sh < 0) break;
+            for (int i = 0; i < in->vec_count; i++)
+                sw_store_elem(w, 1, sh, sw_vec_elem_off(w, base, i),
+                              sw_reg_bits_u32(w, in->vec_reg[i]));
+            break;
+        }
         uint32_t idx = sw_addr_index(w, &in->addr, &b, &sh);
         if (sh < 0) break;
         uint32_t ptr = sw_id(w);
@@ -1701,6 +2053,12 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
         sw_emit2(w, OP_STORE, ptr, val);
         break;
     }
+    case OPK_LD_LOCAL:
+        sw_local_load(w, in);
+        break;
+    case OPK_ST_LOCAL:
+        sw_local_store(w, in);
+        break;
     case OPK_LD_PARAM: {
         int slot = -1;
         if (in->src_count > 0 && in->src[0].kind == SK_SCALAR)
@@ -1737,6 +2095,19 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
     case OPK_MOV: {
         int is_float = (in->dst_reg >= 0 &&
                         w->pg->regs[in->dst_reg].type == RT_F32);
+        /* `mov.u64 %SPL, __local_depotN` establishes the per-thread local
+         * depot base: tag the register with local provenance at that depot's
+         * byte base; add.s64 chains then accumulate the offset. */
+        if (in->dst_reg >= 0 && in->src_count > 0 &&
+            in->src[0].kind == SK_REG &&
+            strncmp(in->src[0].name, "__local_depot", 13) == 0) {
+            ptx_reg_t *d = &w->pg->regs[in->dst_reg];
+            d->prov_binding = -3;
+            d->prov_shared = -1;
+            d->prov_off = sw_const_uint(w, ptx_local_base(w->pg, in->src[0].name));
+            d->id = 0;
+            break;
+        }
         /* A 64-bit pointer register copied from another pointer must inherit
          * its buffer provenance (nvcc does `mov.u64 %rd, %rd_cvta`). */
         if (!is_float && in->dst_reg >= 0 &&
@@ -2072,6 +2443,15 @@ static void sw_emit_instr(sw_t *w, ptx_instr_t *in)
             d->prov_shared = -1;
             d->prov_off = 0;
             if (in->src_count > 0 && in->src[0].kind == SK_REG) {
+                int ri0 = ptx_reg_find(w->pg, in->src[0].name);
+                if (ri0 >= 0 && w->pg->regs[ri0].prov_binding == -3) {
+                    /* cvta.local is an identity for our private depot. */
+                    d->prov_binding = -3;
+                    d->prov_shared = -1;
+                    d->prov_off = w->pg->regs[ri0].prov_off;
+                    d->id = 0;
+                    break;
+                }
                 int b = ptx_buffer_binding(&w->pg->sig, in->src[0].name);
                 int sh = -1;
                 uint32_t off = 0;
@@ -2564,7 +2944,7 @@ static suda_result_t sw_compile(ptx_program_t *pg, unsigned bx, unsigned by,
     memset(&w, 0, sizeof(w));
     w.pg = pg;
     w.bx = bx; w.by = by; w.bz = bz;
-    w.need64 = ptx_needs_i64(pg);
+    w.need64 = ptx_needs_i64(pg) || (pg->local_bytes > 0);
     suda_spirv_binary_init(&w.bin);
 
     /* ---- Plan module ids ---- */
@@ -2602,6 +2982,12 @@ static suda_result_t sw_compile(ptx_program_t *pg, unsigned bx, unsigned by,
         w.id_sh_arr[s] = sw_id(&w);
         w.id_sh_ptr[s] = sw_id(&w);
         w.id_sh_var[s] = sw_id(&w);
+    }
+    if (pg->local_bytes > 0) {
+        w.id_ptr_fn_uint = sw_id(&w);
+        w.id_local_arr = sw_id(&w);
+        w.id_local_ptr = sw_id(&w);
+        w.id_local_var = sw_id(&w);
     }
     w.id_entry = sw_id(&w);
 
@@ -2743,6 +3129,12 @@ static suda_result_t sw_compile(ptx_program_t *pg, unsigned bx, unsigned by,
         sw_emit3(&w, OP_TYPE_ARRAY, w.id_sh_arr[s], w.id_uint, cnt);
         sw_emit3(&w, OP_TYPE_POINTER, w.id_sh_ptr[s], SC_WORKGROUP, w.id_sh_arr[s]);
     }
+    if (pg->local_bytes > 0) {
+        uint32_t lcnt = sw_const_uint(&w, (pg->local_bytes + 3u) / 4u);
+        sw_emit3(&w, OP_TYPE_POINTER, w.id_ptr_fn_uint, SC_FUNCTION, w.id_uint);
+        sw_emit3(&w, OP_TYPE_ARRAY, w.id_local_arr, w.id_uint, lcnt);
+        sw_emit3(&w, OP_TYPE_POINTER, w.id_local_ptr, SC_FUNCTION, w.id_local_arr);
+    }
 
     /* ---- Global variables ---- */
     for (int b = 0; b < pg->sig.buffer_count; b++)
@@ -2759,6 +3151,11 @@ static suda_result_t sw_compile(ptx_program_t *pg, unsigned bx, unsigned by,
     sw_emit4(&w, OP_FUNCTION, w.id_void, w.id_entry, 0, w.id_void_fn);
     w.cur_block = sw_id(&w);
     sw_emit(&w, OP_LABEL, 1, &w.cur_block);
+
+    /* Function-storage variables must precede all other instructions in the
+     * entry block, so the private depot variable goes here. */
+    if (pg->local_bytes > 0)
+        sw_emit3(&w, OP_VARIABLE, w.id_local_ptr, w.id_local_var, SC_FUNCTION);
 
     sw_emit_body(&w);
 
