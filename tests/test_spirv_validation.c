@@ -745,14 +745,49 @@ static const char *k_ineg_val =
     "    ret;\n"
     "}\n";
 
-struct kernel { const char *name; const char *ptx; };
+static const char *k_multifunc =
+    ".version 7.0\n.target smpx\n.address_size 64\n"
+    ".shared .f32 smem[64];\n"
+    ".entry vec_add(.param .u64 pa, .param .u64 pb, .param .u64 pc)\n"
+    "{\n .u32 i; .f32 fa, fb, fc;\n mov.u32 i, %tid.x;\n"
+    " ld.global.f32 fa, [pa + i*4];\n ld.global.f32 fb, [pb + i*4];\n"
+    " add.f32 fc, fa, fb;\n st.global.f32 [pc + i*4], fc;\n ret;\n}\n"
+    ".entry saxpy(.param .u64 px, .param .u64 py)\n"
+    "{\n .u32 i; .f32 fx, fy, fr;\n mov.u32 i, %tid.x;\n"
+    " ld.global.f32 fx, [px + i*4];\n ld.global.f32 fy, [py + i*4];\n"
+    " fma.rn.f32 fr, fx, 0f40000000, fy;\n st.global.f32 [py + i*4], fr;\n ret;\n}\n"
+    ".entry shared_reduce(.param .u64 pin, .param .u64 pout)\n"
+    "{\n .u32 lid;\n mov.u32 lid, %tid.x;\n"
+    " ld.global.f32 %f0, [pin + lid*4];\n"
+    " st.shared.f32 [smem + lid*4], %f0;\n bar.sync;\n"
+    " setp.lt.u32 p, lid, 32;\n"
+    " @p ld.shared.f32 %f1, [smem + lid*4];\n"
+    " @p ld.shared.f32 %f2, [smem + (lid+32)*4];\n"
+    " @p add.f32 %f3, %f1, %f2;\n"
+    " @p st.shared.f32 [smem + lid*4], %f3;\n bar.sync;\n"
+    " setp.eq.u32 p, lid, 0;\n"
+    " @p ld.shared.f32 %f9, [smem];\n"
+    " @p st.global.f32 [pout], %f9;\n ret;\n}\n";
+
+struct kernel { const char *name; const char *ptx; const char *entry; };
 
 static int validate_kernel(const struct kernel *k)
 {
     suda_spirv_binary_t bin;
     suda_spirv_binary_init(&bin);
 
-    if (suda_ptx2spv_compile(k->ptx, &bin) != SUDA_SUCCESS) {
+    suda_result_t cr;
+    if (k->entry) {
+        suda_ptx_signature_t sig;
+        if (suda_ptx2spv_parse_signature(k->ptx, k->entry, &sig) != SUDA_SUCCESS) {
+            fprintf(stderr, "FAIL: %s: signature parse failed\n", k->name);
+            return 1;
+        }
+        cr = suda_ptx2spv_compile_ex(k->ptx, &sig, 1, 1, 1, &bin);
+    } else {
+        cr = suda_ptx2spv_compile(k->ptx, &bin);
+    }
+    if (cr != SUDA_SUCCESS) {
         fprintf(stderr, "FAIL: %s: compile failed\n", k->name);
         return 1;
     }
@@ -819,34 +854,37 @@ static int validate_kernel(const struct kernel *k)
 int main(void)
 {
     const struct kernel kernels[] = {
-        { "vector_add", k_vector_add },
-        { "saxpy",      k_saxpy },
-        { "vector_mul", k_mul },
-        { "reduction",  k_reduce },
-        { "multi_block", k_multi },
-        { "loop",       k_loop },
-        { "sgemm",      k_sgemm },
-        { "nvcc_saxpy", k_nvcc_saxpy },
-        { "control",    k_control_flow },
-        { "psum",       k_psum },
-        { "histogram",  k_histogram },
-        { "scale",      k_scale },
-        { "math",       k_math },
-        { "subword",    k_subword },
-        { "softmax",    k_softmax_val },
-        { "dequant",    k_dequant_val },
-        { "rmsnorm",    k_rmsnorm_val },
-        { "predtest",   k_pred_val },
-        { "trig",       k_trig_val },
-        { "ineg",       k_ineg_val },
-        { "xf_matmul",  k_matmul },
-        { "xf_rmsnorm", k_rmsnorm },
-        { "xf_rope",    k_rope },
-        { "xf_scores",  k_scores },
-        { "xf_softmax", k_softmax },
-        { "xf_attn_v",  k_attn_v },
-        { "xf_silu",    k_silu },
-        { "xf_addv",    k_add },
+        { "vector_add", k_vector_add, NULL },
+        { "saxpy",      k_saxpy, NULL },
+        { "vector_mul", k_mul, NULL },
+        { "reduction",  k_reduce, NULL },
+        { "multi_block", k_multi, NULL },
+        { "loop",       k_loop, NULL },
+        { "sgemm",      k_sgemm, NULL },
+        { "nvcc_saxpy", k_nvcc_saxpy, NULL },
+        { "control",    k_control_flow, NULL },
+        { "psum",       k_psum, NULL },
+        { "histogram",  k_histogram, NULL },
+        { "scale",      k_scale, NULL },
+        { "math",       k_math, NULL },
+        { "subword",    k_subword, NULL },
+        { "softmax",    k_softmax_val, NULL },
+        { "dequant",    k_dequant_val, NULL },
+        { "rmsnorm",    k_rmsnorm_val, NULL },
+        { "predtest",   k_pred_val, NULL },
+        { "trig",       k_trig_val, NULL },
+        { "ineg",       k_ineg_val, NULL },
+        { "xf_matmul",  k_matmul, NULL },
+        { "xf_rmsnorm", k_rmsnorm, NULL },
+        { "xf_rope",    k_rope, NULL },
+        { "xf_scores",  k_scores, NULL },
+        { "xf_softmax", k_softmax, NULL },
+        { "xf_attn_v",  k_attn_v, NULL },
+        { "xf_silu",    k_silu, NULL },
+        { "xf_addv",    k_add, NULL },
+        { "mf_vec_add", k_multifunc, "vec_add" },
+        { "mf_saxpy",   k_multifunc, "saxpy" },
+        { "mf_reduce",  k_multifunc, "shared_reduce" },
     };
     const size_t nk = sizeof(kernels) / sizeof(kernels[0]);
 
